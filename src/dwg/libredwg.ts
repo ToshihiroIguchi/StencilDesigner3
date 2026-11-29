@@ -3,11 +3,10 @@
 // first time a DWG is imported.
 //
 // We vendor the .wasm and import it with `?url` so Vite emits it as a real, hashed
-// asset (a separate file, never inlined). The libredwg-web distribution otherwise
-// inlines the wasm as a `data:application/wasm;base64,` URL, which emscripten's
-// isDataURI() (it only recognizes `application/octet-stream`) tries to *fetch* and
-// fails on. By passing `locateFile` that always returns our real asset URL, the
-// module fetches the proper .wasm file in both dev and production.
+// asset (a separate file, never inlined). Passing a `locateFile` that always returns
+// that URL makes the module fetch the same file in both dev and production.
+// The vendored file must come from the installed package version, which is pinned
+// exactly in package.json (checked by tests/unit/dwg-wasm.test.ts).
 
 import wasmUrl from './libredwg-web.wasm?url';
 import type { LibreDwgEx } from '@mlightcad/libredwg-web';
