@@ -13,9 +13,12 @@ import type { Ring, Vertex } from '../types';
 import { vertex } from '../core/vertex';
 import { buildImportResult, resolveUnitScale, type ImportResult, type BuildImportOptions } from '../dxf/importer';
 import { getLibreDwg } from './libredwg';
+import { lineweightFromDwgIndex } from '../core/lineweight';
+import { rgbIntToHex } from '../dxf/aci';
 import { flattenEntities, buildBlockMap, apply, isOcsMirrored, type Mat } from './blocks';
 import { Dwg_File_Type } from '@mlightcad/libredwg-web';
 import type {
+  LibreDwgEx,
   DwgDatabase,
   DwgLineEntity,
   DwgArcEntity,
@@ -229,18 +232,43 @@ export function convertDwgDatabase(db: DwgDatabase, options: BuildImportOptions 
     }
   }
 
-  const rawLayers = (db.tables?.LAYER?.entries ?? []).map((l) => ({
+  const layerEntries = db.tables?.LAYER?.entries ?? [];
+  // Pre-R2000 files have no plot flag or lineweight; both read as 0 on every layer.
+  const noPlotData = layerEntries.every((l) => l.plotFlag === 0 && l.lineweight === 0);
+  const rawLayers = layerEntries.map((l) => ({
     name: l.name,
     colorIndex: l.off ? -Math.abs(l.colorIndex ?? 7) : (l.colorIndex ?? 7),
+    // libredwg-web reports a true color as index 256 plus the RGB value.
+    color: l.colorIndex === 256 ? rgbIntToHex(l.color) : undefined,
     frozen: !!l.frozen,
     lineType: l.lineType,
-    lineweight: l.lineweight,
+    lineweight: noPlotData ? -1 : lineweightFromDwgIndex(l.lineweight),
     locked: !!l.locked,
-    plot: l.plotFlag !== 0,
+    plot: noPlotData || l.plotFlag !== 0,
   }));
 
   const result = buildImportResult(segments, closedRings, rawLayers, { ...options, unitName, scale });
   return { ...result, ignoredCounts: { ...result.ignoredCounts, ...ignoredCounts } };
+}
+
+/**
+ * Runs lib.convert with a workaround for libredwg-web 0.7.2, which reads the
+ * layer lock flag from a non-existent field ("plotflockedlag") and therefore
+ * reports every layer as locked. The redirect is harmless once fixed upstream.
+ */
+export function convertDwg(lib: LibreDwgEx, dwg: Parameters<LibreDwgEx['convert']>[0]): DwgDatabase {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const target = lib as any;
+  const hadOwn = Object.prototype.hasOwnProperty.call(target, 'dwg_dynapi_entity_value');
+  const original = target.dwg_dynapi_entity_value;
+  target.dwg_dynapi_entity_value = (obj: unknown, field: string) =>
+    original.call(target, obj, field === 'plotflockedlag' ? 'locked' : field);
+  try {
+    return lib.convert(dwg);
+  } finally {
+    if (hadOwn) target.dwg_dynapi_entity_value = original;
+    else delete target.dwg_dynapi_entity_value;
+  }
 }
 
 /** Parses a DWG file (ArrayBuffer) and returns an ImportResult. */
@@ -250,7 +278,7 @@ export async function importDwg(buf: ArrayBuffer, options: BuildImportOptions = 
   let dwg: any;
   try {
     dwg = lib.dwg_read_data(buf, Dwg_File_Type.DWG);
-    const db: DwgDatabase = lib.convert(dwg);
+    const db = convertDwg(lib, dwg);
     return convertDwgDatabase(db, options);
   } finally {
     if (dwg !== undefined) {

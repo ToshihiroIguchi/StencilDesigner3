@@ -47,6 +47,11 @@ export function decodeMtext(raw: string): string {
   return decodePercentCodes(out);
 }
 
+/** Decodes the \U+XXXX escapes that pre-R2007 files use for characters outside their code page. */
+export function decodeUnicodeEscapes(s: string): string {
+  return s.replace(/\\U\+([0-9a-fA-F]{4})/gi, (_m, hex: string) => String.fromCharCode(parseInt(hex, 16)));
+}
+
 /** Decodes AutoCAD %% control sequences (used by TEXT and sometimes MTEXT). */
 export function decodePercentCodes(s: string): string {
   return s

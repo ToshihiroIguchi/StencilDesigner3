@@ -1,3 +1,4 @@
+import { sanitizeLineweight } from '../core/lineweight';
 import { DIMENSIONS_LAYER, type Polygon, type Ring, type Layer, type Annotation, type Dimension, type Point } from '../types';
 import { resolveDimension } from '../core/dimension-resolve';
 import { UnitConverter } from '../core/format';
@@ -160,7 +161,8 @@ export function exportDxf(
     lines.push(`6\n${l.linetype}`);
     lines.push(`290\n${l.plot ? 1 : 0}`);
     lines.push(`420\n${colorInt}`);
-    if (l.lineweight >= 0) lines.push(`370\n${l.lineweight}`);
+    const lineweight = sanitizeLineweight(l.lineweight);
+    if (lineweight >= 0) lines.push(`370\n${lineweight}`);
   }
   lines.push('0\nENDTAB');
   lines.push('0\nENDSEC');

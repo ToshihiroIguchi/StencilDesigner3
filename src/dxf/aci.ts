@@ -39,6 +39,11 @@ export function aciToHex(aci: number): string {
   return '#ffffff';
 }
 
+/** 24-bit 0xRRGGBB true color → hex color. */
+export function rgbIntToHex(rgb: number): string {
+  return `#${(rgb & 0xffffff).toString(16).padStart(6, '0')}`;
+}
+
 function hexToRgb(hex: string): { r: number; g: number; b: number } {
   return {
     r: parseInt(hex.slice(1, 3), 16),
