@@ -82,7 +82,7 @@ jobs:
       # notices to accompany it.
       - name: Package dist into a zip
         run: |
-          zip -r "stencildesigner3-dist-${{ steps.tag.outputs.tag }}.zip" dist serve.py LICENSE THIRD-PARTY-LICENSES.md
+          zip -r "stencildesigner3-dist-${{ steps.tag.outputs.tag }}.zip" dist serve.py start.bat README.md LICENSE THIRD-PARTY-LICENSES.md
 
       # Smoke test the real archive the way a user would use it: unzip it elsewhere and
       # start serve.py with its default port. MIME types for ES modules and WASM must be right.
@@ -97,6 +97,9 @@ jobs:
           js=$(ls dist/assets/index-*.js | head -n1 | xargs basename)
           wasm=$(ls dist/assets/*.wasm | head -n1 | xargs basename)
           curl -sfI http://127.0.0.1:8600/ | grep -i 'content-type: text/html'
+          curl -sfI http://127.0.0.1:8600/ | grep -i 'cache-control: no-cache'
+          test -f README.md
+          grep -q $'\r$' start.bat
           curl -sfI "http://127.0.0.1:8600/assets/$js" | grep -i 'content-type: text/javascript'
           curl -sfI "http://127.0.0.1:8600/assets/$wasm" | grep -i 'content-type: application/wasm'
           kill $server

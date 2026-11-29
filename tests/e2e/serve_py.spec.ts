@@ -35,6 +35,7 @@ test('serve.py serves ES modules and WASM with correct MIME types', async ({}, t
     const wasm = assets.find((f) => f.endsWith('.wasm'))!;
 
     expect((await fetch(`${base}/`)).headers.get('content-type')).toContain('text/html');
+    expect((await fetch(`${base}/`)).headers.get('cache-control')).toBe('no-cache');
     expect((await fetch(`${base}/assets/${js}`)).headers.get('content-type')).toContain('text/javascript');
     expect((await fetch(`${base}/assets/${wasm}`)).headers.get('content-type')).toBe('application/wasm');
   } finally {
@@ -48,6 +49,21 @@ test('serve.py explains how to get dist/ when it is missing', async () => {
   expect(r.status).toBe(1);
   expect(r.stderr).toContain('index.html');
   expect(r.stderr).toContain('Releases');
+});
+
+test('serve.py refuses to start on a port that is already in use', async ({}, testInfo) => {
+  const port = portFor(testInfo.parallelIndex);
+  const proc = await startServe(port);
+  try {
+    const r = spawnSync(PYTHON, ['serve.py', '--no-browser', '--port', String(port)], {
+      encoding: 'utf-8',
+      timeout: 10000,
+    });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain('cannot listen');
+  } finally {
+    proc.kill();
+  }
 });
 
 test('app served by serve.py works over an insecure context (no crypto.randomUUID)', async ({ page }, testInfo) => {
