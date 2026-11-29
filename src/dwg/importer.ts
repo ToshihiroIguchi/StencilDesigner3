@@ -233,8 +233,6 @@ export function convertDwgDatabase(db: DwgDatabase, options: BuildImportOptions 
   }
 
   const layerEntries = db.tables?.LAYER?.entries ?? [];
-  // Pre-R2000 files have no plot flag or lineweight; both read as 0 on every layer.
-  const noPlotData = layerEntries.every((l) => l.plotFlag === 0 && l.lineweight === 0);
   const rawLayers = layerEntries.map((l) => ({
     name: l.name,
     colorIndex: l.off ? -Math.abs(l.colorIndex ?? 7) : (l.colorIndex ?? 7),
@@ -242,33 +240,30 @@ export function convertDwgDatabase(db: DwgDatabase, options: BuildImportOptions 
     color: l.colorIndex === 256 ? rgbIntToHex(l.color) : undefined,
     frozen: !!l.frozen,
     lineType: l.lineType,
-    lineweight: noPlotData ? -1 : lineweightFromDwgIndex(l.lineweight),
+    lineweight: lineweightFromDwgIndex(l.lineweight),
     locked: !!l.locked,
-    plot: noPlotData || l.plotFlag !== 0,
+    plot: l.plotFlag !== 0,
   }));
 
   const result = buildImportResult(segments, closedRings, rawLayers, { ...options, unitName, scale });
   return { ...result, ignoredCounts: { ...result.ignoredCounts, ...ignoredCounts } };
 }
 
+/** Binary version code of R2000, the first DWG format that stores layer lineweights. */
+const R2000_VERSION = 0x16;
+/** DWG lineweight index meaning "Default". */
+const DEFAULT_LINEWEIGHT_INDEX = 31;
+
 /**
- * Runs lib.convert with a workaround for libredwg-web 0.7.2, which reads the
- * layer lock flag from a non-existent field ("plotflockedlag") and therefore
- * reports every layer as locked. The redirect is harmless once fixed upstream.
+ * Runs lib.convert, then fills in what older formats do not store: libredwg-web
+ * reads a pre-R2000 layer lineweight as index 0 (0.00 mm) instead of Default.
  */
 export function convertDwg(lib: LibreDwgEx, dwg: Parameters<LibreDwgEx['convert']>[0]): DwgDatabase {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const target = lib as any;
-  const hadOwn = Object.prototype.hasOwnProperty.call(target, 'dwg_dynapi_entity_value');
-  const original = target.dwg_dynapi_entity_value;
-  target.dwg_dynapi_entity_value = (obj: unknown, field: string) =>
-    original.call(target, obj, field === 'plotflockedlag' ? 'locked' : field);
-  try {
-    return lib.convert(dwg);
-  } finally {
-    if (hadOwn) target.dwg_dynapi_entity_value = original;
-    else delete target.dwg_dynapi_entity_value;
+  const db = lib.convert(dwg);
+  if (lib.dwg_get_version_type(dwg).version < R2000_VERSION) {
+    for (const layer of db.tables.LAYER.entries) layer.lineweight = DEFAULT_LINEWEIGHT_INDEX;
   }
+  return db;
 }
 
 /** Parses a DWG file (ArrayBuffer) and returns an ImportResult. */

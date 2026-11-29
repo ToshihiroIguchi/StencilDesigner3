@@ -701,7 +701,7 @@ src/
 | Role | Library / Tool |
 |---|---|
 | Build tool | [Vite](https://vitejs.dev/) 8.x |
-| Language | [TypeScript](https://www.typescriptlang.org/) 5.x (strict mode) |
+| Language | [TypeScript](https://www.typescriptlang.org/) 7.x (strict mode) |
 | Rendering | HTML5 Canvas 2D |
 | Boolean geometry | [Clipper-lib](https://github.com/junmer/clipper-lib) 6.x |
 | DXF import | [dxf-parser](https://github.com/gdsestimating/dxf-parser) 1.x |

@@ -210,10 +210,13 @@ describe('DWG layer attributes', () => {
     expect(result.layers.filter((l) => l.locked).map((l) => l.name)).toEqual(['ADSK_SYSTEM_LIGHTS']);
   });
 
-  it('restores lib.dwg_dynapi_entity_value after converting', () => {
-    const before = lib.dwg_dynapi_entity_value;
-    loadDb('TS1.dwg');
-    expect(lib.dwg_dynapi_entity_value).toBe(before);
+  it('reads all four corners of a closed shape from older formats', () => {
+    for (const file of ['example_r14.dwg', 'example_2000.dwg', 'example_2018.dwg']) {
+      const ring = loadResult(file).result.polygons
+        .map((p) => p.outer)
+        .find((r) => r.some((v) => v.x === 1_945_932 && v.y === -4_029_762));
+      expect(ring, file).toHaveLength(4);
+    }
   });
 
   it('maps lineweight indices to 0.01 mm units', () => {

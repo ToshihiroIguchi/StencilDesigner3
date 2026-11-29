@@ -14,7 +14,7 @@
     "test:unit:watch": "vitest"
   },
   "dependencies": {
-    "@mlightcad/libredwg-web": "^0.7.2",
+    "@mlightcad/libredwg-web": "0.9.5",
     "@tarikjabiri/dxf": "3.0.0-alpha.13",
     "clipper-lib": "^6.4.2",
     "dxf-parser": "^1.1.2",
@@ -27,7 +27,7 @@
     "@types/node": "^24.19.4",
     "@vitest/coverage-v8": "^5.1.2",
     "jsdom": "^29.1.1",
-    "typescript": "^5.3.3",
+    "typescript": "^7.0.2",
     "vite": "^8.4.0",
     "vitest": "^5.1.2"
   }

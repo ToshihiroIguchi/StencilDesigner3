@@ -7,7 +7,7 @@ This application (StencilDesigner3) bundles the following third-party components
 ## @mlightcad/libredwg-web (GPL-3.0)
 
 - Purpose: DWG file loading (WebAssembly; `.wasm` bundled in distribution)
-- Version: ^0.7.2
+- Version: 0.9.5
 - License: GNU General Public License v3.0 (GPL-3.0)
 - Source Origin / Corresponding Source: https://github.com/mlightcad/libredwg-web
 - npm: https://www.npmjs.com/package/@mlightcad/libredwg-web
