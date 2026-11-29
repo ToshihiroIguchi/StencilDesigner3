@@ -368,6 +368,11 @@
           <option value="mil">Mils (0.001 in)</option>
         </select>
       </div>
+      <div id="dxf-import-gap-row" style="display:flex;justify-content:space-between;align-items:center">
+        <label for="dxf-import-gap" style="font-weight:bold;color:var(--fg2)" title="Line ends up to this distance apart are joined into closed shapes">Gap Tolerance (mm):</label>
+        <input id="dxf-import-gap" type="number" min="0.01" max="1" step="0.01" value="0.01" style="width:80px;background:var(--bg2);border:1px solid var(--border);color:var(--fg);padding:2px 6px;border-radius:3px;font-size:12px">
+      </div>
+      <div style="color:var(--fg2);font-size:11px" id="dxf-import-gap-hint">Joins line ends into closed shapes. Large values may connect unrelated lines.</div>
       <div id="dxf-import-bbox" style="color:var(--fg2);font-size:11px">Dimensions: —</div>
     </div>
     <p style="font-size:12px;margin-bottom:8px">Select layers to import and configure apertures for stencil fabrication:</p>
