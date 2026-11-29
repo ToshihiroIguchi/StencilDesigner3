@@ -1,20 +1,29 @@
 # StencilDesigner3
 
 A browser-based 2D CAD editor for screen-printing stencil / solder-paste mask design.
-No installation, no backend — open the page and start drawing.
+It runs entirely in the browser; there is no backend.
 
 > **Live demo:** [https://toshihiroiguchi.github.io/StencilDesigner3/](https://toshihiroiguchi.github.io/StencilDesigner3/)
+
+**To run it on your own Windows PC with only Python, see
+[Quick Start on Windows](#quick-start-on-windows-python-only).**
 
 ---
 
 ## Table of Contents
 
+- [Quick Start on Windows (Python only)](#quick-start-on-windows-python-only)
+  - [1. Check Python](#1-check-python)
+  - [2. Download the release zip](#2-download-the-release-zip)
+  - [3. Extract the zip](#3-extract-the-zip)
+  - [4. Start the app](#4-start-the-app)
+  - [Options](#options)
+  - [Your data and backups](#your-data-and-backups)
+  - [Updating to a new release](#updating-to-a-new-release)
+  - [Troubleshooting](#troubleshooting)
+  - [Sharing on the LAN](#sharing-on-the-lan)
+  - [macOS and Linux](#macos-and-linux)
 - [Features](#features)
-- [Requirements](#requirements)
-- [Installation](#installation)
-- [Starting the App](#starting-the-app)
-- [Build for Production](#build-for-production)
-- [Running Tests](#running-tests)
 - [Usage Guide](#usage-guide)
   - [Drawing Tools](#drawing-tools)
   - [Annotations and Dimensions](#annotations-and-dimensions)
@@ -24,10 +33,193 @@ No installation, no backend — open the page and start drawing.
   - [Design Rule Check (DRC)](#design-rule-check-drc)
   - [View Controls](#view-controls)
   - [Keyboard Shortcuts](#keyboard-shortcuts)
+- [For Developers (Node.js)](#for-developers-nodejs)
 - [Architecture](#architecture)
 - [Tech Stack](#tech-stack)
 - [Contributing](#contributing)
 - [License](#license)
+
+---
+
+## Quick Start on Windows (Python only)
+
+You need **Windows, Python 3.7 or later, and a modern browser** (Chrome, Edge, or Firefox
+110+). You do **not** need Node.js, a compiler, Git, or `pip install`. The release zip
+already contains the built app, including the WebAssembly module used for DWG import.
+
+An internet connection is needed to download Python and the zip. After that the app works
+offline (the page's web font is replaced by a Windows system font).
+
+### 1. Check Python
+
+Open PowerShell (press the Windows key, type `powershell`, press Enter) and run:
+
+```powershell
+python --version
+```
+
+If it prints a version such as `Python 3.12.10`, continue with step 2. If not, try:
+
+```powershell
+py --version
+```
+
+If that works, type `py` wherever this guide says `python`.
+
+If neither works (an error is shown, or the **Microsoft Store** opens):
+
+1. Install Python from <https://www.python.org/downloads/windows/>.
+   If the installer shows **Add python.exe to PATH**, tick it.
+2. Close PowerShell, open it again, and repeat the check.
+3. If the Store still opens, go to *Settings > Apps > Advanced app settings > App execution
+   aliases* and turn off the `python.exe` and `python3.exe` aliases.
+
+### 2. Download the release zip
+
+1. Open the [latest release page](https://github.com/ToshihiroIguchi/StencilDesigner3/releases/latest).
+2. Under **Assets** (click to expand it if necessary), download
+   **`stencildesigner3-dist-v<version>.zip`**.
+
+> **Download that file only.** *Source code (zip)* and *Source code (tar.gz)* in the same
+> list, and the green **Code > Download ZIP** button on the repository page, contain only
+> the source code. The app **cannot** be started from them.
+
+### 3. Extract the zip
+
+Right-click the downloaded zip, choose **Extract All...**, and extract it to a folder of
+your choice (for example `Documents\StencilDesigner3`).
+
+> Do not just double-click the zip and run files from inside it. It must be extracted.
+
+The extracted folder looks like this:
+
+```
+dist\                      the built app (do not edit)
+serve.py                   the local web server
+start.bat                  optional double-click launcher
+README.md                  this guide
+LICENSE
+THIRD-PARTY-LICENSES.md
+```
+
+`start.bat` and `README.md` are included only in releases newer than v1.1.2.
+
+### 4. Start the app
+
+**Method A: PowerShell**
+
+1. In File Explorer, open the extracted folder (the one that contains `serve.py`).
+2. Click the address bar, type `powershell`, and press Enter.
+3. Run:
+
+   ```powershell
+   python serve.py
+   ```
+
+**Method B: double-click `start.bat`**
+
+It finds Python (`py` first, then `python`) and runs `serve.py`. Because the file was
+downloaded from the internet, Windows may show a warning:
+
+- *Windows protected your PC*: click **More info**, then **Run anyway**.
+- *Open File - Security Warning*: click **Run**.
+
+To avoid the warning, before extracting, right-click the zip, open **Properties**, tick
+**Unblock**, and click **OK**.
+
+**Result**
+
+Your default browser opens **<http://127.0.0.1:8600/>**. The server window shows:
+
+```
+Serving C:\...\dist
+Open http://127.0.0.1:8600/  (Ctrl+C to stop)
+```
+
+Request log lines that appear afterwards are normal.
+
+- **Keep this window open** while you use the app. It is the server.
+- **To stop:** press `Ctrl + C` in the window, or close it. (With `start.bat`, if asked
+  *Terminate batch job (Y/N)?*, answer `Y`.)
+- **To start again:** repeat this step. Nothing else is needed.
+
+Do not open `dist\index.html` by double-clicking it. The page does not work as a local
+file; it must be served by `serve.py`.
+
+### Options
+
+```powershell
+python serve.py --port 8700        # use another port
+python serve.py --no-browser       # do not open the browser
+python serve.py --host 0.0.0.0     # allow other devices on the network
+python serve.py --help             # list all options
+```
+
+`start.bat` accepts the same options, for example `.\start.bat --port 8700`.
+
+### Your data and backups
+
+Drawings and settings are **saved in the browser** (IndexedDB), not in the extracted folder.
+The browser keeps them separately for each address. Therefore:
+
+- Always use the **same browser and the same address**. `http://127.0.0.1:8600/`,
+  `http://localhost:8600/`, and `http://127.0.0.1:8700/` each have their own data.
+  If your drawings seem to have disappeared, check the address and the browser.
+- Private / InPrivate windows do not keep data after they are closed.
+- Deleting or replacing the app folder does **not** delete your drawings. Clearing the
+  browser's site data **does**.
+- **Back up important drawings** as files: choose *File > Open Document...* and use the
+  **Download** button to save a `.stencil` file. Load it with *File > Open from Disk...*.
+
+### Updating to a new release
+
+1. Back up important drawings (see above).
+2. Stop the running server.
+3. Download the new zip and extract it into a **new** folder.
+4. Start it from the new folder, using the same port and browser. Your drawings are still there.
+
+### Troubleshooting
+
+| Symptom | Cause and fix |
+|---|---|
+| `python` is not recognized, or the Microsoft Store opens | See [1. Check Python](#1-check-python). |
+| `can't open file ... serve.py` | PowerShell is in the wrong folder. Open it from the folder that contains `serve.py` (step 4). |
+| `Error: ... does not contain index.html` | You downloaded the source code, or the zip was not fully extracted. Repeat steps 2 and 3. |
+| `Error: cannot listen on 127.0.0.1:8600` | The port is in use (often another StencilDesigner3 server window: close it) or reserved by Windows (Hyper-V / WSL). List reserved ranges with `netsh interface ipv4 show excludedportrange protocol=tcp`, or use `--port 8700`. A different port has separate data (see above). |
+| The browser says the site cannot be reached | The server window was closed or stopped. Start it again. |
+| The app stops responding and the server window title starts with *Select* | Clicking inside a classic console window pauses it. Click that window and press `Esc`. |
+| Blank page, or the old version appears after an update | Make sure no older server is still running, then press `Ctrl + F5` in the browser. |
+| The browser does not open automatically | Open <http://127.0.0.1:8600/> yourself. |
+
+### Sharing on the LAN
+
+Other devices on the same network (PCs, tablets, phones) can open the app.
+
+1. Start the server on all interfaces:
+
+   ```powershell
+   python serve.py --host 0.0.0.0 --no-browser
+   ```
+
+2. Find this PC's address with `ipconfig` (look for *IPv4 Address*, for example `192.168.1.20`).
+3. On the other device, open **http://192.168.1.20:8600/** (use your own address and port).
+   On this PC, keep using <http://127.0.0.1:8600/>.
+
+Notes:
+
+- **Firewall:** Windows may ask whether Python may accept network connections. Allow it for
+  **Private networks** only.
+- **No encryption or login:** the server uses plain HTTP and serves read-only files to anyone
+  who can reach the port. Use it only on a trusted network, and never expose it to the
+  internet (no router port forwarding). Press `Ctrl + C` when you are done.
+- **Data stays per device:** each browser saves its own drawings. Move a drawing with a
+  `.stencil` file (or export DXF / PDF).
+
+### macOS and Linux
+
+The same release zip works. Extract it and run `python3 serve.py` in the extracted folder.
+On Linux, open the port if you share the app and a firewall is active
+(for example `sudo ufw allow 8600/tcp`).
 
 ---
 
@@ -51,313 +243,6 @@ No installation, no backend — open the page and start drawing.
 | **Persistence** | Auto-save to IndexedDB (survives page refresh) |
 | **Theme & Units** | Dark / Light mode toggle; switchable display units (mm / µm) |
 | **Coordinate system** | Integer µm (micrometers) throughout; no floating-point geometry |
-
----
-
-## Requirements
-
-| Tool | Version |
-|---|---|
-| [Node.js](https://nodejs.org/) | 18.x or later (20.x recommended) |
-| npm | 9.x or later (bundled with Node.js) |
-| Modern browser | Chrome 110+, Firefox 110+, Edge 110+ |
-| [Python](https://www.python.org/) | 3.7 or later (optional — only needed for the Python HTTP server method) |
-
-> **Note:** The app runs entirely in the browser. Node.js / npm are only needed to build and run the development server.
-
----
-
-## Installation
-
-### 1. Clone the repository
-
-```bash
-git clone https://github.com/ToshihiroIguchi/StencilDesigner3.git
-cd StencilDesigner3
-```
-
-If you do not have Git, you can also download the ZIP from the GitHub repository page:
-`Code → Download ZIP`, then extract and open a terminal in the extracted folder.
-
-### 2. Install dependencies
-
-```bash
-npm install
-```
-
-This downloads all runtime and development dependencies listed in `package.json` into the `node_modules/` directory. An internet connection is required for the first run.
-
-Expected output (abbreviated):
-
-```
-added 312 packages, and audited 313 packages in 12s
-found 0 vulnerabilities
-```
-
----
-
-## Starting the App
-
-### Development server (recommended for daily use)
-
-```bash
-npm run dev
-```
-
-Vite starts a hot-reloading development server. Open the URL shown in the terminal (typically **http://localhost:5173**) in your browser.
-
-```
-  VITE v5.x.x  ready in 300 ms
-
-  ➜  Local:   http://localhost:5173/
-  ➜  Network: use --host to expose
-```
-
-- Edits to source files are reflected in the browser instantly (Hot Module Replacement).
-- The server stays running until you press `Ctrl + C`.
-
-### Preview server (test the production build locally)
-
-If you want to run the optimized production build locally before deploying:
-
-```bash
-npm run build      # Build first (outputs to dist/)
-npm run preview    # Serve the built files
-```
-
-Open **http://localhost:4173** in your browser.
-
-### Python built-in HTTP server (no Node.js required at runtime)
-
-If you have Python 3 installed but prefer not to keep Node.js running, you can serve the
-pre-built static files with Python's built-in HTTP server.
-
-**Step 1 — Build the production files** (requires Node.js / npm, one-time)
-
-```bash
-npm run build
-```
-
-Output is written to the `dist/` directory.
-
-**Step 2 — Start the Python HTTP server**
-
-```bash
-# Windows (Command Prompt / PowerShell)
-python -m http.server 8600 --directory dist
-
-# macOS / Linux
-python3 -m http.server 8600 --directory dist
-```
-
-Open **http://localhost:8600** in your browser.
-
-> **Note:** The `--directory` flag requires Python 3.7 or later.
-> For older versions, `cd dist` first, then run `python3 -m http.server 8600`.
-
-**Specify a different port**
-
-```bash
-python -m http.server 9090 --directory dist
-```
-
-Open **http://localhost:9090**.
-
-**Stop the server**
-
-Press `Ctrl + C` in the terminal.
-
-### Running on a Python-only machine (no Node.js at all)
-
-The build step above needs Node.js, but the **target machine that actually runs the app
-does not**. You can build the `dist/` folder once on any machine that has Node.js, then
-copy it to a Python-only machine and serve it there. The app is fully self-contained —
-`dist/` has no external runtime dependencies.
-
-**Step 1 — Obtain the `dist/` folder** (choose one)
-
-- **Download a pre-built archive (recommended — no Node.js needed)** from the
-  [Releases page](https://github.com/ToshihiroIguchi/StencilDesigner3/releases).
-  Each release includes a `stencildesigner3-dist-<version>.zip` asset that is built
-  automatically by GitHub Actions and ready to serve as-is.
-
-  ```bash
-  unzip stencildesigner3-dist-v1.0.0.zip   # extracts a dist/ folder
-  ```
-
-- **Build it yourself** on a machine with Node.js:
-
-  ```bash
-  npm install
-  npm run build
-  ```
-
-**Step 2 — Transfer `dist/` to the Python-only machine**
-
-Copy the entire `dist/` directory by any means — USB drive, `scp`, a shared folder,
-or a zip archive. No other files from the repository are needed.
-
-```bash
-# Example: zip on the build machine, unzip on the target
-zip -r dist.zip dist        # build machine
-unzip dist.zip              # target machine
-```
-
-(If you downloaded the release archive in Step 1, it already contains `dist/` — just
-copy that folder over.)
-
-**Step 3 — Serve it with Python on the target machine**
-
-Place `serve.py` (included in the release zip) next to the `dist/` folder, then run:
-
-```bash
-# Windows (Command Prompt / PowerShell)
-python serve.py
-
-# macOS / Linux
-python3 serve.py
-```
-
-The browser opens at **http://127.0.0.1:8600/**. Useful options: `--port 9090`,
-`--no-browser`, `--dir <path>`, and `--host 0.0.0.0` to let other machines on the
-network connect. Node.js is never installed on this machine. Press `Ctrl + C` to stop.
-
-`serve.py` uses only the Python standard library (3.7+) and pins the MIME types the app
-needs (`text/javascript` for ES modules and Workers, `application/wasm` for DWG import).
-
-#### Sharing on the LAN (Python only)
-
-To let other devices on the same network (PCs, tablets, phones) open the app:
-
-1. Start the server on all interfaces:
-
-   ```bash
-   python serve.py --host 0.0.0.0 --no-browser      # macOS / Linux: python3
-   ```
-
-2. Find this machine's LAN address.
-
-   ```bash
-   # Windows
-   ipconfig            # look for "IPv4 Address", e.g. 192.168.1.20
-   # macOS
-   ipconfig getifaddr en0
-   # Linux
-   hostname -I
-   ```
-
-3. On the other device, open **http://192.168.1.20:8600/** (use your own address and port).
-
-Notes:
-
-- **Firewall:** the first time, Windows asks whether Python may accept network connections.
-  Allow it for **Private networks**. On Linux, open the port if a firewall is active
-  (for example `sudo ufw allow 8600/tcp`).
-- **No encryption or login:** the server speaks plain HTTP and serves read-only static files to
-  anyone who can reach the port. Use it only on a trusted network, and never expose it to the
-  internet (no router port forwarding). Press `Ctrl + C` when you are done.
-- **Data stays per device:** documents are saved in each browser's own IndexedDB, so a drawing made
-  on one device does not appear on another. To move a drawing, use *File > Open Document…* and its **Download** button to save a
-  `.stencil` file, then *File > Open from Disk…* on the other device (or export DXF / PDF).
-- **Plain HTTP is supported:** the app avoids APIs that only work on HTTPS or `localhost`, so it runs
-  from `http://<lan-ip>:8600/`.
-
-> **Alternative:** `python -m http.server 8600 --directory dist` also works, but on some
-> Windows machines the registry maps `.js` to `text/plain`, which makes the browser reject
-> the app's scripts and leaves a blank page. If that happens, use `serve.py`.
-
----
-
-## Releasing (maintainers)
-
-Releases are built and published by GitHub Actions (`.github/workflows/release.yml`). Each release
-carries `stencildesigner3-dist-<version>.zip`, which contains `dist/`, `serve.py`, `LICENSE` and
-`THIRD-PARTY-LICENSES.md`.
-
-**Option A - from the GitHub UI (recommended).** Open *Actions > Release (built dist) > Run workflow*,
-choose the branch (normally `main`) and enter a version such as `1.2.0`. The workflow validates the
-version, runs the unit tests, builds the app, smoke-tests the zip with `serve.py`, then creates the tag
-and the release. If any step fails, nothing is tagged or published. Tick **Delete all older releases**
-to keep only the newest release.
-
-**Option B - from the command line.** Merge to `main`, then tag and push:
-
-```bash
-git checkout main && git pull
-git tag v1.2.0
-git push origin v1.2.0
-```
-
-Pushing the tag starts the same workflow. To remove an old release and its tag:
-`gh release delete v1.1.0 --cleanup-tag --yes`.
-
----
-
-## Build for Production
-
-```bash
-npm run build
-```
-
-Output is written to the `dist/` directory. The contents of `dist/` are self-contained static files (HTML, JS, CSS, assets) that can be deployed to any static hosting service (GitHub Pages, Netlify, Vercel, S3, nginx, etc.).
-
-### Build with a custom base path (e.g., GitHub Pages sub-directory)
-
-```bash
-VITE_BASE=/StencilDesigner3/ npm run build
-```
-
-This is used by the included GitHub Actions workflow (`.github/workflows/deploy.yml`) to deploy to `https://<username>.github.io/StencilDesigner3/`.
-
----
-
-## Running Tests
-
-### Unit tests (Vitest)
-
-```bash
-npm run test:unit
-```
-
-Runs 241 fast, headless unit tests covering geometry, normalization, DRC, layers, DXF / DWG I/O, PDF export, state history, and tools.
-
-```
- ✓ tests/unit/...                  (19 test files)
-
- Test Files  19 passed (19)
-       Tests  241 passed (241)
-```
-
-To run in watch mode (re-runs on file change):
-
-```bash
-npm run test:unit:watch
-```
-
-### End-to-end tests (Playwright)
-
-E2E tests launch a real browser and exercise the full application UI. They require the production build to be available.
-
-```bash
-npm run build           # Build the app first
-npm run test:e2e        # Run Playwright tests (Chromium + Firefox)
-```
-
-On the first run, Playwright will prompt you to install browser binaries:
-
-```bash
-npx playwright install --with-deps
-```
-
-HTML test reports are written to `playwright-report/`. Open `playwright-report/index.html` in a browser to view results.
-
-### Run all tests
-
-```bash
-npm test
-```
-
-This runs unit tests followed by E2E tests.
 
 ---
 
@@ -558,6 +443,177 @@ The DRC panel is always visible in the **right panel**. DRC runs automatically e
 
 ---
 
+## For Developers (Node.js)
+
+### Requirements
+
+| Tool | Version |
+|---|---|
+| [Node.js](https://nodejs.org/) | 18.x or later (20.x recommended) |
+| npm | 9.x or later (bundled with Node.js) |
+| Modern browser | Chrome 110+, Firefox 110+, Edge 110+ |
+| [Python](https://www.python.org/) | 3.7 or later (only for `serve.py` and its E2E tests) |
+
+> **Note:** Node.js / npm are only needed to develop and build the app. To just use it, follow the
+> [Quick Start](#quick-start-on-windows-python-only).
+
+### Installation
+
+#### 1. Clone the repository
+
+```bash
+git clone https://github.com/ToshihiroIguchi/StencilDesigner3.git
+cd StencilDesigner3
+```
+
+If you do not have Git, you can also download the ZIP from the GitHub repository page:
+`Code → Download ZIP`, then extract and open a terminal in the extracted folder.
+
+#### 2. Install dependencies
+
+```bash
+npm install
+```
+
+This downloads all runtime and development dependencies listed in `package.json` into the `node_modules/` directory. An internet connection is required for the first run.
+
+Expected output (abbreviated):
+
+```
+added 312 packages, and audited 313 packages in 12s
+found 0 vulnerabilities
+```
+
+### Starting the App
+
+#### Development server (recommended for daily use)
+
+```bash
+npm run dev
+```
+
+Vite starts a hot-reloading development server. Open the URL shown in the terminal (typically **http://localhost:5173**) in your browser.
+
+```
+  VITE v5.x.x  ready in 300 ms
+
+  ➜  Local:   http://localhost:5173/
+  ➜  Network: use --host to expose
+```
+
+- Edits to source files are reflected in the browser instantly (Hot Module Replacement).
+- The server stays running until you press `Ctrl + C`.
+
+#### Preview server (test the production build locally)
+
+If you want to run the optimized production build locally before deploying:
+
+```bash
+npm run build      # Build first (outputs to dist/)
+npm run preview    # Serve the built files
+```
+
+Open **http://localhost:4173** in your browser.
+
+#### Serving your own build with Python
+
+```bash
+npm run build
+python serve.py
+```
+
+Use `serve.py` rather than `python -m http.server`: on some Windows machines the registry
+maps `.js` to `text/plain`, which leaves a blank page.
+
+### Build for Production
+
+```bash
+npm run build
+```
+
+Output is written to the `dist/` directory. The contents of `dist/` are self-contained static files (HTML, JS, CSS, assets) that can be deployed to any static hosting service (GitHub Pages, Netlify, Vercel, S3, nginx, etc.).
+
+#### Build with a custom base path (e.g., GitHub Pages sub-directory)
+
+```bash
+VITE_BASE=/StencilDesigner3/ npm run build
+```
+
+This is used by the included GitHub Actions workflow (`.github/workflows/deploy.yml`) to deploy to `https://<username>.github.io/StencilDesigner3/`.
+
+### Running Tests
+
+#### Unit tests (Vitest)
+
+```bash
+npm run test:unit
+```
+
+Runs 373 fast, headless unit tests covering geometry, normalization, DRC, layers, DXF / DWG I/O, PDF export, state history, and tools.
+
+```
+ ✓ tests/unit/...                  (35 test files)
+
+ Test Files  35 passed (35)
+       Tests  373 passed (373)
+```
+
+To run in watch mode (re-runs on file change):
+
+```bash
+npm run test:unit:watch
+```
+
+#### End-to-end tests (Playwright)
+
+E2E tests launch a real browser and exercise the full application UI. They require the production build to be available.
+
+```bash
+npm run build           # Build the app first
+npm run test:e2e        # Run Playwright tests (Chromium + Firefox)
+```
+
+On the first run, Playwright will prompt you to install browser binaries:
+
+```bash
+npx playwright install --with-deps
+```
+
+HTML test reports are written to `playwright-report/`. Open `playwright-report/index.html` in a browser to view results.
+
+#### Run all tests
+
+```bash
+npm test
+```
+
+This runs unit tests followed by E2E tests.
+
+### Releasing (maintainers)
+
+Releases are built and published by GitHub Actions (`.github/workflows/release.yml`). Each release
+carries `stencildesigner3-dist-<version>.zip`, which contains `dist/`, `serve.py`, `start.bat`,
+`README.md`, `LICENSE` and `THIRD-PARTY-LICENSES.md`.
+
+**Option A - from the GitHub UI (recommended).** Open *Actions > Release (built dist) > Run workflow*,
+choose the branch (normally `main`) and enter a version such as `1.2.0`. The workflow validates the
+version, runs the unit tests, builds the app, smoke-tests the zip with `serve.py`, then creates the tag
+and the release. If any step fails, nothing is tagged or published. Tick **Delete all older releases**
+to keep only the newest release.
+
+**Option B - from the command line.** Merge to `main`, then tag and push:
+
+```bash
+git checkout main && git pull
+git tag v1.2.0
+git push origin v1.2.0
+```
+
+Pushing the tag starts the same workflow. To remove an old release and its tag:
+`gh release delete v1.1.0 --cleanup-tag --yes`.
+
+---
+
 ## Architecture
 
 ```
@@ -657,7 +713,7 @@ src/
 
 1. Fork the repository and create a feature branch.
 2. Make your changes — keep all coordinates as integers in µm, call `normalize()` after any geometric edit, and avoid `any` types.
-3. Run `npm run test:unit` and confirm all 241 tests pass.
+3. Run `npm run test:unit` and confirm all tests pass.
 4. Open a pull request with a clear description of the change.
 
 ---

@@ -1,0 +1,2 @@
+# cmd.exe needs CRLF line endings, including in archives built on Linux.
+*.bat text eol=crlf

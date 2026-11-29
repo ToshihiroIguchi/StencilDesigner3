@@ -41,6 +41,18 @@ class Handler(SimpleHTTPRequestHandler):
         ext = os.path.splitext(str(path))[1].lower()
         return MIME_TYPES.get(ext) or super().guess_type(path)
 
+    def end_headers(self):
+        # Make the browser revalidate every file. Without this, a cached index.html from an
+        # older release can request hashed asset names that no longer exist (blank page).
+        self.send_header("Cache-Control", "no-cache")
+        super().end_headers()
+
+
+class Server(ThreadingHTTPServer):
+    # On Windows, SO_REUSEADDR lets a second server bind a port that is already in use,
+    # so an old instance could silently keep answering. Disable it to get an error instead.
+    allow_reuse_address = os.name != "nt"
+
 
 def main() -> int:
     here = os.path.dirname(os.path.abspath(__file__))
@@ -55,14 +67,16 @@ def main() -> int:
     if not os.path.isfile(os.path.join(root, "index.html")):
         print(f"Error: {root} does not contain index.html.", file=sys.stderr)
         print(
-            "Download stencildesigner3-dist-<version>.zip from the GitHub Releases page "
-            "and unzip it next to serve.py,\nor build it with `npm install && npm run build`.",
+            "Download stencildesigner3-dist-<version>.zip from the Assets list on the GitHub "
+            "Releases page,\nextract it completely, and run serve.py from the extracted folder.\n"
+            "Note: 'Source code (zip)' and 'Code > Download ZIP' do not contain the built app.\n"
+            "Developers can build it with `npm install && npm run build`.",
             file=sys.stderr,
         )
         return 1
 
     try:
-        server = ThreadingHTTPServer((args.host, args.port), partial(Handler, directory=root))
+        server = Server((args.host, args.port), partial(Handler, directory=root))
     except OSError as e:
         print(f"Error: cannot listen on {args.host}:{args.port} ({e}). Try --port <other>.", file=sys.stderr)
         return 1
