@@ -449,7 +449,7 @@ The DRC panel is always visible in the **right panel**. DRC runs automatically e
 
 | Tool | Version |
 |---|---|
-| [Node.js](https://nodejs.org/) | 18.x or later (20.x recommended) |
+| [Node.js](https://nodejs.org/) | 22.13 or later (24.x recommended, used by CI) |
 | npm | 9.x or later (bundled with Node.js) |
 | Modern browser | Chrome 110+, Firefox 110+, Edge 110+ |
 | [Python](https://www.python.org/) | 3.7 or later (only for `serve.py` and its E2E tests) |
@@ -549,13 +549,19 @@ This is used by the included GitHub Actions workflow (`.github/workflows/deploy.
 npm run test:unit
 ```
 
-Runs 373 fast, headless unit tests covering geometry, normalization, DRC, layers, DXF / DWG I/O, PDF export, state history, and tools.
+Runs 395 fast, headless unit tests covering geometry, normalization, DRC, layers, DXF / DWG I/O, PDF export, state history, and tools.
 
 ```
- ✓ tests/unit/...                  (35 test files)
+ ✓ tests/unit/...                  (37 test files)
 
- Test Files  35 passed (35)
-       Tests  373 passed (373)
+ Test Files  37 passed (37)
+       Tests  395 passed (395)
+```
+
+To measure code coverage (the report is written to `coverage/`):
+
+```bash
+npm run test:unit -- --coverage
 ```
 
 To run in watch mode (re-runs on file change):
@@ -599,7 +605,8 @@ carries `stencildesigner3-dist-<version>.zip`, which contains `dist/`, `serve.py
 choose the branch (normally `main`) and enter a version such as `1.2.0`. The workflow validates the
 version, runs the unit tests, builds the app, smoke-tests the zip with `serve.py`, then creates the tag
 and the release. If any step fails, nothing is tagged or published. Tick **Delete all older releases**
-to keep only the newest release.
+to keep only the newest release. Tick **dry run** to check the workflow itself: it tests, builds and
+smoke-tests the zip, but creates no tag or release and deletes nothing.
 
 **Option B - from the command line.** Merge to `main`, then tag and push:
 
