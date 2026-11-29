@@ -1,6 +1,6 @@
 {
   "name": "stencil-designer-3",
-  "version": "1.0.0",
+  "version": "1.2.1",
   "description": "Browser-based 2D CAD editor for stencil/mask design",
   "license": "GPL-3.0-or-later",
   "type": "module",
@@ -15,7 +15,6 @@
   },
   "dependencies": {
     "@mlightcad/libredwg-web": "0.9.5",
-    "@tarikjabiri/dxf": "3.0.0-alpha.13",
     "clipper-lib": "^6.4.2",
     "dxf-parser": "^1.1.2",
     "jspdf": "^4.2.1",

@@ -7,7 +7,7 @@ Static web app (SPA, pure front-end) with DXF / DWG import and DXF / PDF export.
 ## Tech Stack
 - **Build:** Vite + TypeScript (strict mode)
 - **Geometry:** integer µm coordinates, Clipper-lib for boolean ops
-- **DXF:** `dxf-parser` (import), `@tarikjabiri/dxf` / custom LWPOLYLINE & MTEXT writer (export)
+- **DXF:** `dxf-parser` (import), custom LWPOLYLINE & MTEXT writer (export)
 - **DWG:** GNU LibreDWG via `@mlightcad/libredwg-web` (WebAssembly worker)
 - **PDF:** `jspdf` (vector export with Noto Sans JP font embedding)
 - **Fonts:** `opentype.js` (Big Shoulders Stencil Display to aperture polygons)
@@ -42,6 +42,7 @@ Good: `x = Math.round(mouseX / zoom)`  (integer)
 ```
 src/
   types.ts          — Point, Ring, Polygon, AppState, Command, Dimension, Annotation
+  types/            — Type declarations for untyped libraries
   config.ts         — Application branding and file configuration
   normalize/        — Polygon cleanup (dedup, collinear removal, orientation)
   core/
@@ -56,6 +57,8 @@ src/
     anchor-from-snap.ts — Snap to dimension anchor resolution
     dimension-resolve.ts — Dynamic dimension anchor tracking
     centerline-geometry.ts — Parallel edge centerline computation
+    curve-approx.ts — Arc / bulge / spline approximation shared by DXF and DWG import
+    lineweight.ts   — Standard DXF / DWG lineweight table and mapping
     font-loader.ts  — OpenType font loading
     text-to-polygon.ts — Font glyph to aperture polygon conversion
     format.ts       — Coordinate formatting and mm/µm unit conversions
@@ -86,6 +89,9 @@ src/
     importer.ts     — DXF text → Polygon[] pipeline
     exporter.ts     — Polygon[] → DXF LWPOLYLINE & MTEXT text
     aci.ts          — AutoCAD Color Index (ACI) lookup table
+    encoding.ts     — DXF text decoding (UTF-8 / legacy code pages)
+    layer-table.ts  — Minimal DXF LAYER table reader
+    mtext.ts        — MTEXT / TEXT content decoding
   dwg/
     libredwg.ts     — Lazy WASM loader for GNU LibreDWG
     importer.ts     — DWG database → Polygon[] pipeline
