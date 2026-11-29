@@ -32,7 +32,23 @@ export interface ImportResult {
   scale?: number;
   /** Free text annotations recovered from MTEXT / TEXT entities (optional, DXF only). */
   annotations?: Annotation[];
+  /** Geometry before line chaining, kept so it can be rebuilt with another gap tolerance. */
+  source?: ImportSource;
 }
+
+export interface ImportSource {
+  segments: Array<{ seg: [Vertex, Vertex]; layer: string }>;
+  closedRings: Array<{ ring: Ring; layer: string }>;
+  rawLayers: RawLayer[];
+  options: BuildImportOptions;
+}
+
+export type RawLayer = Partial<Layer> & {
+  name: string; colorIndex?: number; frozen?: boolean; lineType?: string;
+};
+
+/** Line ends this close (µm) are always treated as the same point. */
+export const DEFAULT_GAP_TOLERANCE_UM = 10;
 
 export { mmToUm };
 
@@ -213,18 +229,19 @@ export function repairSelfIntersectingRing(ring: Ring): Ring[] {
 }
 
 /**
- * Chain open segments into closed rings using a spatial endpoint hash.
- * Average O(n) with SNAP µm grid tolerance.
+ * Chains open segments into closed rings using a spatial endpoint hash
+ * (average O(n)). Each step joins the nearest free endpoint within the gap
+ * tolerance; gaps wider than the default are bridged with a straight edge so
+ * that no drawn vertex is lost. Also returns the chains that could not be closed.
  */
-/**
- * Chain open segments into closed rings using a spatial endpoint hash.
- * Also returns open chains that could not be closed.
- */
-function chainSegments(segments: [Vertex, Vertex][]): { rings: Ring[]; openChains: Vertex[][] } {
+function chainSegments(
+  segments: [Vertex, Vertex][],
+  gapToleranceUm = DEFAULT_GAP_TOLERANCE_UM,
+): { rings: Ring[]; openChains: Vertex[][] } {
   if (segments.length === 0) return { rings: [], openChains: [] };
 
-  const SNAP = 10; // µm gap tolerance for chaining
-  const CELL = SNAP; // grid cell size matches snap tolerance
+  const tolerance = Math.max(DEFAULT_GAP_TOLERANCE_UM, gapToleranceUm);
+  const CELL = tolerance; // neighbours are always within one grid cell
 
   // Map from grid-key to list of {segIdx, whichEnd: 0=a, 1=b}
   const endMap = new Map<string, Array<{ idx: number; end: 0 | 1 }>>();
@@ -247,23 +264,23 @@ function chainSegments(segments: [Vertex, Vertex][]): { rings: Ring[]; openChain
     if (pos >= 0) list.splice(pos, 1);
   }
 
-  function findNeighbour(x: number, y: number, excludeIdx: number): { idx: number; end: 0 | 1 } | null {
-    const cx = Math.round(x / CELL);
-    const cy = Math.round(y / CELL);
+  function findNearest(p: Vertex): { idx: number; end: 0 | 1; distance: number } | null {
+    const cx = Math.round(p.x / CELL);
+    const cy = Math.round(p.y / CELL);
+    let best: { idx: number; end: 0 | 1; distance: number } | null = null;
     for (let dx = -1; dx <= 1; dx++) {
       for (let dy = -1; dy <= 1; dy++) {
-        const key = `${cx + dx},${cy + dy}`;
-        const list = endMap.get(key);
+        const list = endMap.get(`${cx + dx},${cy + dy}`);
         if (!list) continue;
         for (const entry of list) {
-          if (entry.idx === excludeIdx) continue;
-          const [a, b] = segments[entry.idx];
-          const ep = entry.end === 0 ? a : b;
-          if (dist({ x, y } as Vertex, ep) <= SNAP) return entry;
+          // Ends within the default tolerance all count as touching.
+          const raw = dist(p, segments[entry.idx][entry.end]);
+          const distance = raw <= DEFAULT_GAP_TOLERANCE_UM ? 0 : raw;
+          if (distance <= tolerance && (!best || distance < best.distance)) best = { ...entry, distance };
         }
       }
     }
-    return null;
+    return best;
   }
 
   // Build initial endpoint map
@@ -277,32 +294,35 @@ function chainSegments(segments: [Vertex, Vertex][]): { rings: Ring[]; openChain
   const rings: Ring[] = [];
   const openChains: Vertex[][] = [];
 
+  /** Marks a segment as used and removes its endpoints from the map. */
+  function take(idx: number): void {
+    const [a, b] = segments[idx];
+    used[idx] = true;
+    unregister(idx, 0, a.x, a.y);
+    unregister(idx, 1, b.x, b.y);
+  }
+
   for (let start = 0; start < segments.length; start++) {
     if (used[start]) continue;
 
-    const [a0, b0] = segments[start];
-    const chain: Vertex[] = [a0, b0];
-    used[start] = true;
-    unregister(start, 0, a0.x, a0.y);
-    unregister(start, 1, b0.x, b0.y);
+    const chain: Vertex[] = [...segments[start]];
+    take(start);
 
-    let extended = true;
-    while (extended) {
-      extended = false;
+    for (;;) {
       const tail = chain[chain.length - 1];
-      const nb = findNeighbour(tail.x, tail.y, -1);
-      if (nb && !used[nb.idx]) {
-        const [na, nb2] = segments[nb.idx];
-        used[nb.idx] = true;
-        unregister(nb.idx, 0, na.x, na.y);
-        unregister(nb.idx, 1, nb2.x, nb2.y);
-        chain.push(nb.end === 0 ? nb2 : na);
-        extended = true;
-      }
+      const next = findNearest(tail);
+      // Do not bridge a gap when the start of the chain is at least as near.
+      const closing = dist(chain[0], tail);
+      if (!next || (next.distance > 0 && chain.length >= 3 && closing <= next.distance)) break;
+      take(next.idx);
+      if (next.distance > 0) chain.push(segments[next.idx][next.end]);
+      chain.push(segments[next.idx][next.end === 0 ? 1 : 0]);
     }
 
-    if (chain.length >= 3 && dist(chain[0], chain[chain.length - 1]) <= SNAP) {
-      chain.pop(); // Remove closing duplicate
+    const closing = dist(chain[0], chain[chain.length - 1]);
+    if (chain.length >= 3 && closing <= tolerance) {
+      // Drop the closing duplicate; across a wider gap both ends are real vertices.
+      if (closing <= DEFAULT_GAP_TOLERANCE_UM) chain.pop();
       // Repair self-intersection if present
       const repaired = repairSelfIntersectingRing(chain);
       rings.push(...repaired);
@@ -448,6 +468,7 @@ export interface BuildImportOptions {
   strokeWidthUm?: number;
   unitName?: string;
   scale?: number;
+  gapToleranceUm?: number;
 }
 
 /**
@@ -457,7 +478,7 @@ export interface BuildImportOptions {
 export function buildImportResult(
   segments: Array<{ seg: [Vertex, Vertex]; layer: string }>,
   closedRings: Array<{ ring: Ring; layer: string }>,
-  rawLayers: Array<Partial<Layer> & { name: string; colorIndex?: number; frozen?: boolean; lineType?: string; lineweight?: number; locked?: boolean; plot?: boolean }>,
+  rawLayers: RawLayer[],
   options: BuildImportOptions = {}
 ): ImportResult {
   const chainedRings: Array<{ ring: Ring; layer: string }> = [];
@@ -471,7 +492,7 @@ export function buildImportResult(
       layerGroups.get(layer)!.push(seg);
     }
     for (const [layer, segs] of layerGroups) {
-      const { rings, openChains } = chainSegments(segs);
+      const { rings, openChains } = chainSegments(segs, options.gapToleranceUm);
       for (const ring of rings) {
         chainedRings.push({ ring, layer });
       }
@@ -522,7 +543,7 @@ export function buildImportResult(
     };
   });
 
-  const usedLayerNames = new Set(allPolygons.map((p) => p.layer));
+  const usedLayerNames = new Set([...closedRings, ...segments].map((g) => g.layer));
   for (const name of usedLayerNames) {
     if (!importedLayers.some((l) => l.name === name)) {
       importedLayers.push({
@@ -548,6 +569,24 @@ export function buildImportResult(
     ignoredCounts,
     unitName: options.unitName ?? 'mm',
     scale: options.scale ?? 1000,
+    source: segments.length > 0 ? { segments, closedRings, rawLayers, options } : undefined,
+  };
+}
+
+/** Rebuilds the polygons of an import with another gap tolerance (file-scale µm). */
+export function rechainImport(result: ImportResult, gapToleranceUm: number): ImportResult {
+  if (!result.source) return result;
+  const { segments, closedRings, rawLayers, options } = result.source;
+  const rebuilt = buildImportResult(segments, closedRings, rawLayers, { ...options, gapToleranceUm });
+  // Keep the skipped entity counts; the chaining counts are replaced.
+  const skipped = { ...result.ignoredCounts };
+  delete skipped['DROPPED_DEGENERATE'];
+  delete skipped['OPEN_PATHS'];
+  return {
+    ...result,
+    polygons: rebuilt.polygons,
+    layers: rebuilt.layers,
+    ignoredCounts: { ...skipped, ...rebuilt.ignoredCounts },
   };
 }
 

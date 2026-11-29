@@ -29,7 +29,7 @@ import {
   getCurrentDocId, setCurrentDocId,
   migrateLegacyKey, uniqueUntitledName, markDirty, getIsDirty, startDocAutosave, setAutosavePaused,
 } from '../state/docStore';
-import { importDxf, type ImportResult } from '../dxf/importer';
+import { importDxf, rechainImport, DEFAULT_GAP_TOLERANCE_UM, type ImportResult } from '../dxf/importer';
 import { decodeDxf } from '../dxf/encoding';
 import { downloadDxf } from '../dxf/exporter';
 import { downloadPdf } from '../pdf/exporter';
@@ -1014,17 +1014,6 @@ export class App {
       this.setLoading(false);
     }
 
-    if (result.polygons.length === 0) {
-      // When nothing was imported, show a breakdown of the ignored entity types.
-      const ignored = Object.entries(result.ignoredCounts)
-        .map(([k, n]) => `${k}: ${n}`)
-        .join('\n');
-      await this.showMessageModal({
-        title: 'Import DWG',
-        message: `No importable geometry was found.\n${ignored ? `\nUnsupported / skipped entities:\n${ignored}` : ''}`,
-      });
-      return;
-    }
     await this.showImportDialog(result);
   }
 
@@ -1057,8 +1046,11 @@ export class App {
     overlay.hidden = !show;
   }
 
-  private async showImportDialog(result: ImportResult): Promise<void> {
-    if (result.polygons.length === 0) {
+  private async showImportDialog(parsed: ImportResult): Promise<void> {
+    // Replaced whenever the gap tolerance changes.
+    let result = parsed;
+    // Open paths may still become shapes with a wider gap tolerance.
+    if (result.polygons.length === 0 && !result.ignoredCounts['OPEN_PATHS']) {
       const ignored = Object.entries(result.ignoredCounts)
         .map(([k, n]) => `${k}: ${n}`)
         .join('\n');
@@ -1075,6 +1067,9 @@ export class App {
     const bboxEl = document.getElementById('dxf-import-bbox') as HTMLElement | null;
     const okBtn = document.getElementById('dxf-import-ok') as HTMLButtonElement;
     const cancelBtn = document.getElementById('dxf-import-cancel') as HTMLButtonElement;
+    const gapInput = document.getElementById('dxf-import-gap') as HTMLInputElement;
+    const gapRow = document.getElementById('dxf-import-gap-row') as HTMLElement;
+    const gapHint = document.getElementById('dxf-import-gap-hint') as HTMLElement;
 
     const detectedUnit = result.unitName ?? 'mm';
     const detectedScale = result.scale ?? 1000;
@@ -1131,16 +1126,12 @@ export class App {
       bboxEl.textContent = `Dimensions: ${wMm.toFixed(2)} × ${hMm.toFixed(2)} mm (${wIn.toFixed(3)} × ${hIn.toFixed(3)} in)`;
     };
 
-    updateDimensionsText();
-    const onUnitChange = () => updateDimensionsText();
-    unitSelect?.addEventListener('change', onUnitChange);
-
     const existingLayers = new Map(this.history.state.layers.map((l) => [l.name, l]));
 
     // Build layer list
     layersDiv.innerHTML = '';
+    const layerLabels = new Map<string, (shapeCount: number) => void>();
     for (const layer of result.layers) {
-      const shapeCount = result.polygons.filter((p) => p.layer === layer.name).length;
       const existing = existingLayers.get(layer.name);
       // An existing document layer keeps its own state, so show what will actually apply.
       const { visible, locked } = existing ?? layer;
@@ -1164,7 +1155,9 @@ export class App {
 
       const nameText = document.createElement('span');
       nameText.style.cssText = 'font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
-      nameText.textContent = ` ${layer.name} (${shapeCount} shapes)${flags}`;
+      layerLabels.set(layer.name, (shapeCount) => {
+        nameText.textContent = ` ${layer.name} (${shapeCount} shapes)${flags}`;
+      });
 
       importLabel.appendChild(importCb);
       importLabel.appendChild(swatch);
@@ -1194,26 +1187,56 @@ export class App {
       layersDiv.appendChild(row);
     }
 
-    // Show ignored entity counts if any
-    const ignored = Object.entries(result.ignoredCounts);
-    if (ignored.length > 0) {
-      const formatIgnoredType = (type: string) => {
-        if (type === 'DROPPED_DEGENERATE') return 'degenerate shapes (< 3 points)';
-        if (type === 'OPEN_PATHS') return 'open line/arc paths';
-        return type;
-      };
-      const note = document.createElement('p');
-      note.style.cssText = 'font-size:11px;color:var(--fg2);margin-top:8px';
-      note.textContent = 'Ignored: ' + ignored.map(([t, c]) => `${c} ${formatIgnoredType(t)}`).join(', ');
-      layersDiv.appendChild(note);
-    }
+    // Ignored entity counts
+    const note = document.createElement('p');
+    note.style.cssText = 'font-size:11px;color:var(--fg2);margin-top:8px';
+    layersDiv.appendChild(note);
+
+    const formatIgnoredType = (type: string) => {
+      if (type === 'DROPPED_DEGENERATE') return 'degenerate shapes (< 3 points)';
+      if (type === 'OPEN_PATHS') return 'open line/arc paths';
+      return type;
+    };
+
+    /** Refreshes everything that depends on the imported geometry. */
+    const refresh = () => {
+      for (const [name, setCount] of layerLabels) {
+        setCount(result.polygons.filter((p) => p.layer === name).length);
+      }
+      const ignored = Object.entries(result.ignoredCounts);
+      note.textContent = ignored.length > 0
+        ? 'Ignored: ' + ignored.map(([t, c]) => `${c} ${formatIgnoredType(t)}`).join(', ')
+        : '';
+      okBtn.disabled = result.polygons.length === 0 && !result.annotations?.length;
+      updateDimensionsText();
+    };
+
+    // The tolerance is entered in drawing millimetres, so it depends on the unit choice.
+    const applyGapTolerance = () => {
+      const minMm = Number(gapInput.min);
+      const maxMm = Number(gapInput.max);
+      const entered = Number(gapInput.value);
+      const gapMm = Number.isFinite(entered) ? Math.min(maxMm, Math.max(minMm, entered)) : minMm;
+      gapInput.value = String(gapMm);
+      result = rechainImport(parsed, Math.round((gapMm * 1000) / getRatio()));
+      refresh();
+    };
+
+    gapInput.value = String(DEFAULT_GAP_TOLERANCE_UM / 1000);
+    gapRow.style.display = parsed.source ? 'flex' : 'none';
+    gapHint.style.display = parsed.source ? '' : 'none';
+    gapInput.addEventListener('change', applyGapTolerance);
+    unitSelect?.addEventListener('change', applyGapTolerance);
+    refresh();
 
     modal.style.display = '';
 
     return new Promise<void>((resolve) => {
       const cleanup = () => {
         modal.style.display = 'none';
-        unitSelect?.removeEventListener('change', onUnitChange);
+        unitSelect?.removeEventListener('change', applyGapTolerance);
+        gapInput.removeEventListener('change', applyGapTolerance);
+        okBtn.disabled = false;
         okBtn.removeEventListener('click', onOk);
         cancelBtn.removeEventListener('click', onCancel);
       };
