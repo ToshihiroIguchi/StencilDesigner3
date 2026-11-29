@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll } from 'vitest';
+import { describe, it, expect, beforeAll, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { LibreDwg, Dwg_File_Type, type LibreDwgEx, type DwgDatabase } from '@mlightcad/libredwg-web';
@@ -16,6 +16,10 @@ const WASM_DIR = path.resolve('node_modules/@mlightcad/libredwg-web/wasm');
 const FIXTURE_DIR = path.resolve('test/fixtures/dwg');
 
 let lib: LibreDwgEx;
+
+// Decoding real drawings is synchronous and can take well over the 5 s default,
+// especially with coverage instrumentation.
+vi.setConfig({ testTimeout: 60_000 });
 
 beforeAll(async () => {
   lib = await LibreDwg.create(WASM_DIR);

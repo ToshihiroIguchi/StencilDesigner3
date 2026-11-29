@@ -495,7 +495,7 @@ npm run dev
 Vite starts a hot-reloading development server. Open the URL shown in the terminal (typically **http://localhost:5173**) in your browser.
 
 ```
-  VITE v5.x.x  ready in 300 ms
+  VITE v8.x.x  ready in 300 ms
 
   ➜  Local:   http://localhost:5173/
   ➜  Network: use --host to expose
@@ -700,7 +700,7 @@ src/
 
 | Role | Library / Tool |
 |---|---|
-| Build tool | [Vite](https://vitejs.dev/) 5.x |
+| Build tool | [Vite](https://vitejs.dev/) 8.x |
 | Language | [TypeScript](https://www.typescriptlang.org/) 5.x (strict mode) |
 | Rendering | HTML5 Canvas 2D |
 | Boolean geometry | [Clipper-lib](https://github.com/junmer/clipper-lib) 6.x |
@@ -710,7 +710,7 @@ src/
 | PDF export | [jsPDF](https://github.com/parallax/jsPDF) 4.x with Noto Sans JP font embedding |
 | Font & glyphs | [opentype.js](https://opentype.js.org/) 2.x (*Big Shoulders Stencil Display*) |
 | Persistence | [localforage](https://localforage.github.io/localForage/) 1.x (IndexedDB) |
-| Unit tests | [Vitest](https://vitest.dev/) 1.x |
+| Unit tests | [Vitest](https://vitest.dev/) 5.x |
 | E2E tests | [Playwright](https://playwright.dev/) 1.x |
 | CI / CD | GitHub Actions (unit tests, E2E tests, GitHub Pages deploy) |
 
