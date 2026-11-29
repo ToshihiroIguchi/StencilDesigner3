@@ -30,6 +30,7 @@ import {
   migrateLegacyKey, uniqueUntitledName, markDirty, getIsDirty, startDocAutosave, setAutosavePaused,
 } from '../state/docStore';
 import { importDxf, type ImportResult } from '../dxf/importer';
+import { decodeDxf } from '../dxf/encoding';
 import { downloadDxf } from '../dxf/exporter';
 import { downloadPdf } from '../pdf/exporter';
 import { config } from '../config';
@@ -981,26 +982,7 @@ export class App {
   }
 
   private async loadDxfFile(file: File): Promise<void> {
-    const buf = await file.arrayBuffer();
-    const bytes = new Uint8Array(buf);
-
-    // Auto-detect Shift-JIS vs UTF-8
-    let detectedEncoding = 'utf-8';
-    const headerSnippet = new TextDecoder('ascii', { fatal: false }).decode(bytes.slice(0, 4096));
-    if (headerSnippet.includes('ANSI_932') || headerSnippet.includes('DOS932') || headerSnippet.includes('932')) {
-      detectedEncoding = 'shift-jis';
-    }
-
-    let text = '';
-    try {
-      text = new TextDecoder(detectedEncoding, { fatal: true }).decode(bytes);
-    } catch {
-      try {
-        text = new TextDecoder(detectedEncoding === 'utf-8' ? 'shift-jis' : 'utf-8').decode(bytes);
-      } catch {
-        text = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
-      }
-    }
+    const text = decodeDxf(new Uint8Array(await file.arrayBuffer()));
 
     try {
       const result = await importDxf(text);
@@ -1153,13 +1135,16 @@ export class App {
     const onUnitChange = () => updateDimensionsText();
     unitSelect?.addEventListener('change', onUnitChange);
 
-    const existingNames = new Set(this.history.state.layers.map((l) => l.name));
+    const existingLayers = new Map(this.history.state.layers.map((l) => [l.name, l]));
 
     // Build layer list
     layersDiv.innerHTML = '';
     for (const layer of result.layers) {
       const shapeCount = result.polygons.filter((p) => p.layer === layer.name).length;
-      const isExisting = existingNames.has(layer.name);
+      const existing = existingLayers.get(layer.name);
+      // An existing document layer keeps its own state, so show what will actually apply.
+      const { visible, locked } = existing ?? layer;
+      const flags = `${existing ? ' [existing]' : ''}${visible ? '' : ' [hidden]'}${locked ? ' [locked]' : ''}`;
 
       const row = document.createElement('div');
       row.style.cssText = 'display:flex;align-items:center;gap:8px;padding:4px 0;border-bottom:1px solid var(--border,#333)';
@@ -1179,7 +1164,7 @@ export class App {
 
       const nameText = document.createElement('span');
       nameText.style.cssText = 'font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
-      nameText.textContent = ` ${layer.name} (${shapeCount} shapes)${isExisting ? ' [existing]' : ''}`;
+      nameText.textContent = ` ${layer.name} (${shapeCount} shapes)${flags}`;
 
       importLabel.appendChild(importCb);
       importLabel.appendChild(swatch);
@@ -1296,6 +1281,12 @@ export class App {
         let msg = `Imported ${polygonsToImport.length} shapes` +
           (annotationsToImport.length > 0 ? ` and ${annotationsToImport.length} text notes` : '') +
           ` across ${selectedLayers.size} layers.`;
+        const imported = this.history.state.layers.filter((l) => selectedLayers.has(l.name));
+        const hidden = imported.filter((l) => !l.visible).length;
+        const locked = imported.filter((l) => l.locked).length;
+        if (hidden > 0 || locked > 0) {
+          msg += ` Hidden layers: ${hidden}, locked layers: ${locked} (change in the Layers panel).`;
+        }
         if (dropped) {
           msg += ` (${dropped} degenerate shapes skipped)`;
         }

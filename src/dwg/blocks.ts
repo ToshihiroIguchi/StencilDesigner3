@@ -97,6 +97,7 @@ export function isOcsMirrored(ext: { z?: number } | undefined): boolean {
  * Walks an entity list, recursively expanding INSERTs into a flat list of
  * "placed" real entities. Non-INSERT entities are emitted as (entity, current matrix).
  * MINSERT (columnCount/rowCount > 1) is replicated by translation across rows×cols.
+ * Paper space entities are skipped unless the drawing has no model space entities.
  * Cycles are guarded by `visited` (block-name set); runaway recursion by a depth limit.
  */
 export function flattenEntities(
@@ -104,11 +105,12 @@ export function flattenEntities(
   blockMap: Map<string, DwgBlockRecordTableEntry>,
 ): PlacedEntity[] {
   const out: PlacedEntity[] = [];
+  const skipPaperSpace = entities.some((e) => !e.isInPaperSpace);
 
   function recurse(ents: DwgEntity[], matrix: Mat, visited: Set<string>, depth: number, parentLayer?: string): void {
     if (depth > MAX_DEPTH) return;
     for (const ent of ents) {
-      if (ent.isInPaperSpace) continue;
+      if (skipPaperSpace && ent.isInPaperSpace) continue;
       // AutoCAD standard: entities on layer "0" inherit the layer of their parent INSERT
       const effectiveLayer = (ent.layer === '0' || !ent.layer) && parentLayer ? parentLayer : (ent.layer ?? '0');
       const resolvedEnt = ent.layer !== effectiveLayer ? { ...ent, layer: effectiveLayer } : ent;

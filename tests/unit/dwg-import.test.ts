@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll } from 'vitest';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { LibreDwg, Dwg_File_Type, type LibreDwgEx, type DwgDatabase } from '@mlightcad/libredwg-web';
-import { convertDwgDatabase } from '../../src/dwg/importer';
+import { convertDwg, convertDwgDatabase } from '../../src/dwg/importer';
 import { insertMatrix, apply } from '../../src/dwg/blocks';
 import type { ImportResult } from '../../src/dxf/importer';
 import type { Polygon } from '../../src/types';
@@ -27,7 +27,7 @@ function loadDb(file: string): DwgDatabase {
   const ab = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
   const dwg = lib.dwg_read_data(ab, Dwg_File_Type.DWG);
   try {
-    return lib.convert(dwg);
+    return convertDwg(lib, dwg!);
   } finally {
     lib.dwg_free(dwg);
   }
@@ -194,5 +194,54 @@ describe('convertDwgDatabase: angle units (ARC is radians → degrees)', () => {
     // y:3000..4000mm becomes -4,000,000..-3,000,000µm after the Y-flip
     expect(Math.min(...ys)).toBe(-4_000_000);
     expect(Math.max(...ys)).toBe(-3_000_000);
+  });
+});
+
+describe('DWG layer attributes', () => {
+  const layer = (file: string, name: string) =>
+    loadResult(file).result.layers.find((l) => l.name === name)!;
+
+  it('reports the real lock state instead of locking every layer', () => {
+    const { result } = loadResult('example_2000.dwg');
+    expect(result.layers.filter((l) => l.locked).map((l) => l.name)).toEqual(['ADSK_SYSTEM_LIGHTS']);
+  });
+
+  it('restores lib.dwg_dynapi_entity_value after converting', () => {
+    const before = lib.dwg_dynapi_entity_value;
+    loadDb('TS1.dwg');
+    expect(lib.dwg_dynapi_entity_value).toBe(before);
+  });
+
+  it('maps lineweight indices to 0.01 mm units', () => {
+    expect(layer('Dynblocks.dwg', 'ELEV_LINE_0.5').lineweight).toBe(50);
+    expect(layer('Dynblocks.dwg', '0').lineweight).toBe(-1);
+  });
+
+  it('keeps pre-R2000 layers plottable with the default lineweight', () => {
+    const { result } = loadResult('example_r14.dwg');
+    expect(result.layers.every((l) => l.plot && l.lineweight === -1)).toBe(true);
+  });
+
+  it('imports paper space only when model space is empty', () => {
+    const circle = (isInPaperSpace: boolean, x: number) => ({
+      type: 'CIRCLE', layer: '0', isInPaperSpace, center: { x, y: 0, z: 0 }, radius: 1,
+    });
+    const count = (entities: unknown[]) => convertDwgDatabase(
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      { tables: { BLOCK_RECORD: { entries: [] }, LAYER: { entries: [] } }, entities } as any as DwgDatabase,
+    ).polygons.length;
+    expect(count([circle(false, 0), circle(true, 10)])).toBe(1);
+    expect(count([circle(true, 0), circle(true, 10)])).toBe(2);
+  });
+});
+
+describe('DWG layer colors', () => {
+  it('keeps a true color layer color', () => {
+    const entry = { name: 'RGB', colorIndex: 256, color: 0x123456, off: false, frozen: false, plotFlag: 1, lineweight: 31 };
+    const result = convertDwgDatabase(
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      { tables: { BLOCK_RECORD: { entries: [] }, LAYER: { entries: [entry] } }, entities: [] } as any as DwgDatabase,
+    );
+    expect(result.layers[0].color).toBe('#123456');
   });
 });

@@ -1,10 +1,12 @@
 import type { Polygon, Ring, Layer, Vertex, Annotation } from '../types';
-import { decodeMtext, decodePercentCodes, estimateTextExtentUm, topLeftOffset } from './mtext';
+import { decodeMtext, decodePercentCodes, decodeUnicodeEscapes, estimateTextExtentUm, topLeftOffset } from './mtext';
 import { newId } from '../types';
 import { normalizeAllWithStats, bbox, pointInRing, hasSelfIntersection } from '../normalize';
 import { dist } from '../core/geometry';
 import { vertex } from '../core/vertex';
-import { aciToHex } from './aci';
+import { aciToHex, rgbIntToHex } from './aci';
+import { parseDxfLayerTable } from './layer-table';
+import { sanitizeLineweight } from '../core/lineweight';
 import {
   mmToUm,
   arcPointsMm,
@@ -132,16 +134,19 @@ export interface PlacedDxfEntity {
 /**
  * Recursively flattens DXF entities by expanding INSERT (block references).
  * Entities defined on layer "0" inherit the layer of their parent INSERT block.
+ * Paper space entities are skipped unless the drawing has no model space entities.
  */
 export function flattenDxfEntities(
   entities: any[],
   blockMap: Record<string, { position?: { x: number; y: number }; entities?: any[] }>
 ): PlacedDxfEntity[] {
   const out: PlacedDxfEntity[] = [];
+  const skipPaperSpace = entities.some((e) => !e.inPaperSpace);
 
   function recurse(ents: any[], matrix: Mat, visited: Set<string>, depth: number, parentLayer?: string): void {
     if (depth > 16) return;
     for (const ent of ents) {
+      if (skipPaperSpace && ent.inPaperSpace) continue;
       const effectiveLayer = (ent.layer === '0' || !ent.layer) && parentLayer ? parentLayer : (ent.layer ?? '0');
       const resolvedEnt = ent.layer !== effectiveLayer ? { ...ent, layer: effectiveLayer } : ent;
 
@@ -507,9 +512,9 @@ export function buildImportResult(
     const name: string = rl.name;
     return {
       name,
-      color: aciToHex(colorIndex),
+      color: rl.color ?? aciToHex(colorIndex),
       linetype: normalizeLinetype(rl.lineType),
-      lineweight: rl.lineweight ?? -1,
+      lineweight: sanitizeLineweight(rl.lineweight),
       visible,
       locked: !!rl.locked,
       plot: rl.plot !== false,
@@ -573,7 +578,7 @@ export async function importDxf(dxfText: string, options: BuildImportOptions = {
   const annotations: Annotation[] = [];
 
   for (const { entity: ent, matrix } of placed) {
-    const lyrName: string = ent.layer ?? '0';
+    const lyrName = decodeUnicodeEscapes(ent.layer ?? '0');
     try {
       switch (ent.type) {
       case 'LINE': {
@@ -727,19 +732,22 @@ export async function importDxf(dxfText: string, options: BuildImportOptions = {
   }
 }
 
-  // Convert the DXF LAYER table into the rawLayers shape expected by buildImportResult.
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const rawLayerMap: Record<string, any> = dxf?.tables?.layer?.layers ?? {};
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const rawLayers = Object.values(rawLayerMap).map((rl: any) => ({
-    name: (rl.name ?? '0') as string,
-    colorIndex: rl.colorIndex as number | undefined,
-    frozen: rl.frozen as boolean | undefined,
-    lineType: rl.lineType as string | undefined,
-    lineweight: rl.lineweight as number | undefined,
-    locked: rl.locked as boolean | undefined,
-    plot: rl.plot as boolean | undefined,
+  // The LAYER table is read directly because dxf-parser drops most layer
+  // attributes. Its parsed table is only a fallback.
+  let rawLayers: Parameters<typeof buildImportResult>[2] = parseDxfLayerTable(dxfText).map((l) => ({
+    ...l,
+    color: l.trueColor === undefined ? undefined : rgbIntToHex(l.trueColor),
   }));
+  if (rawLayers.length === 0) {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const rawLayerMap: Record<string, any> = dxf?.tables?.layer?.layers ?? {};
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    rawLayers = Object.values(rawLayerMap).map((rl: any) => ({
+      name: decodeUnicodeEscapes((rl.name ?? '0') as string),
+      colorIndex: rl.colorIndex as number | undefined,
+      frozen: rl.frozen as boolean | undefined,
+    }));
+  }
 
   const result = buildImportResult(segments, closedRings, rawLayers, { ...options, unitName, scale });
   const merged: ImportResult = { ...result, ignoredCounts: { ...result.ignoredCounts, ...ignoredCounts } };
