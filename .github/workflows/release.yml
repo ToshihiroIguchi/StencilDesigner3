@@ -28,6 +28,11 @@ on:
         required: false
         default: false
         type: boolean
+      dry_run:
+        description: 'Test, build and smoke-test only: create no tag or release and delete nothing'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -62,7 +67,7 @@ jobs:
 
       - uses: actions/setup-node@v7
         with:
-          node-version: '20.x'
+          node-version: '24.x'
           cache: 'npm'
 
       - run: npm ci
@@ -101,7 +106,9 @@ jobs:
           curl -sfI "http://127.0.0.1:8600/assets/$wasm" | grep -i 'content-type: application/wasm'
           kill $server
 
+      # `inputs` is empty on a tag push, so both publishing steps behave as usual there.
       - name: Create or update the release and upload the archive
+        if: ${{ !inputs.dry_run }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -112,7 +119,7 @@ jobs:
             || gh release upload "$tag" "$zip" --clobber
 
       - name: Delete older releases and tags
-        if: ${{ inputs.prune_old }}
+        if: ${{ inputs.prune_old && !inputs.dry_run }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
