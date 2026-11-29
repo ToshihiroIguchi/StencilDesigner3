@@ -549,14 +549,7 @@ This is used by the included GitHub Actions workflow (`.github/workflows/deploy.
 npm run test:unit
 ```
 
-Runs 395 fast, headless unit tests covering geometry, normalization, DRC, layers, DXF / DWG I/O, PDF export, state history, and tools.
-
-```
- ✓ tests/unit/...                  (37 test files)
-
- Test Files  37 passed (37)
-       Tests  395 passed (395)
-```
+Runs the fast, headless unit tests covering geometry, normalization, DRC, layers, DXF / DWG I/O, PDF export, state history, and tools.
 
 To measure code coverage (the report is written to `coverage/`):
 
@@ -601,12 +594,21 @@ Releases are built and published by GitHub Actions (`.github/workflows/release.y
 carries `stencildesigner3-dist-<version>.zip`, which contains `dist/`, `serve.py`, `start.bat`,
 `README.md`, `LICENSE` and `THIRD-PARTY-LICENSES.md`.
 
+**Before releasing**, set the new version in `package.json` and merge that change into `main`:
+
+```bash
+npm version 1.2.0 --no-git-tag-version
+```
+
+The workflow stops if the release version differs from the one in `package.json`.
+
 **Option A - from the GitHub UI (recommended).** Open *Actions > Release (built dist) > Run workflow*,
 choose the branch (normally `main`) and enter a version such as `1.2.0`. The workflow validates the
 version, runs the unit tests, builds the app, smoke-tests the zip with `serve.py`, then creates the tag
 and the release. If any step fails, nothing is tagged or published. Tick **Delete all older releases**
 to keep only the newest release. Tick **dry run** to check the workflow itself: it tests, builds and
-smoke-tests the zip, but creates no tag or release and deletes nothing.
+smoke-tests the zip, but creates no tag or release and deletes nothing. A dry run accepts a version
+that has already been released, so it can be run at any time with the current `package.json` version.
 
 **Option B - from the command line.** Merge to `main`, then tag and push:
 
@@ -626,6 +628,7 @@ Pushing the tag starts the same workflow. To remove an old release and its tag:
 ```
 src/
 ├── types.ts              — Point, Ring, Polygon, AppState, Command, Dimension, Annotation
+├── types/                — Type declarations for untyped libraries
 ├── config.ts             — Application branding and file-naming configuration
 ├── normalize/            — Polygon cleanup (dedup, collinear removal, winding order)
 ├── core/
@@ -640,6 +643,8 @@ src/
 │   ├── anchor-from-snap.ts — Associative dimension anchor resolution from snaps
 │   ├── dimension-resolve.ts — Runtime anchor tracking for dynamic dimensions
 │   ├── centerline-geometry.ts — Midline calculation between parallel edges
+│   ├── curve-approx.ts   — Arc / bulge / spline approximation shared by DXF and DWG import
+│   ├── lineweight.ts     — Standard DXF / DWG lineweight table and mapping
 │   ├── font-loader.ts    — Lazy OpenType font loader (Big Shoulders Stencil)
 │   ├── text-to-polygon.ts — Glyphs to aperture polygon conversion
 │   ├── format.ts         — Coordinate and unit formatting (mm / µm)
@@ -669,7 +674,10 @@ src/
 ├── dxf/
 │   ├── importer.ts       — DXF text → Polygon[] pipeline
 │   ├── exporter.ts       — Polygon[] → DXF LWPOLYLINE / MTEXT text
-│   └── aci.ts            — AutoCAD Color Index (ACI) lookup table
+│   ├── aci.ts            — AutoCAD Color Index (ACI) lookup table
+│   ├── encoding.ts       — DXF text decoding (UTF-8 / legacy code pages)
+│   ├── layer-table.ts    — Minimal DXF LAYER table reader
+│   └── mtext.ts          — MTEXT / TEXT content decoding
 ├── dwg/
 │   ├── libredwg.ts       — Lazy WASM loader for GNU LibreDWG
 │   ├── importer.ts       — DWG database → Polygon[] conversion
@@ -705,7 +713,7 @@ src/
 | Rendering | HTML5 Canvas 2D |
 | Boolean geometry | [Clipper-lib](https://github.com/junmer/clipper-lib) 6.x |
 | DXF import | [dxf-parser](https://github.com/gdsestimating/dxf-parser) 1.x |
-| DXF export | Custom LWPOLYLINE / MTEXT writer with [@tarikjabiri/dxf](https://github.com/tarikjabiri/dxf) |
+| DXF export | Custom LWPOLYLINE / MTEXT writer |
 | DWG import | [GNU LibreDWG](https://www.gnu.org/software/libredwg/) via [@mlightcad/libredwg-web](https://github.com/mlightcad/libredwg-web) (WebAssembly) |
 | PDF export | [jsPDF](https://github.com/parallax/jsPDF) 4.x with Noto Sans JP font embedding |
 | Font & glyphs | [opentype.js](https://opentype.js.org/) 2.x (*Big Shoulders Stencil Display*) |

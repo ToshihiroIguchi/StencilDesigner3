@@ -37,7 +37,6 @@ Below are other primary runtime dependencies utilized by this application. Each 
 
 - clipper-lib (Boost Software License)
 - dxf-parser (MIT)
-- @tarikjabiri/dxf (MIT)
 - jspdf (MIT)
 - localforage (Apache-2.0)
 - opentype.js (MIT)

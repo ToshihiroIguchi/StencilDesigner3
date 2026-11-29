@@ -55,12 +55,17 @@ jobs:
               exit 1
             fi
             tag="v$v"
-            if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null 2>&1; then
+            if [ "${{ inputs.dry_run }}" != "true" ] && git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null 2>&1; then
               echo "Tag $tag already exists" >&2
               exit 1
             fi
           else
             tag="${{ github.ref_name }}"
+          fi
+          pkg=$(node -p "require('./package.json').version")
+          if [ "$tag" != "v$pkg" ]; then
+            echo "Release tag $tag does not match package.json version $pkg" >&2
+            exit 1
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "Releasing $tag"
