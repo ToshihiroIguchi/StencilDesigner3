@@ -26,8 +26,7 @@ jobs:
 
   e2e-tests:
     name: E2E Tests (Playwright)
-    # Pinned: the locked Playwright version cannot install browsers on newer Ubuntu images.
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7

@@ -23,7 +23,7 @@
     "opentype.js": "^2.0.0"
   },
   "devDependencies": {
-    "@playwright/test": "^1.41.2",
+    "@playwright/test": "^1.65.1",
     "@types/node": "^24.19.4",
     "@vitest/coverage-v8": "^1.2.2",
     "jsdom": "^29.1.1",
