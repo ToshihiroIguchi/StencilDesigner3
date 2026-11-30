@@ -52,6 +52,20 @@ const COLORS = {
 const RULER_SIZE = 24; // pixels
 const CULL_MARGIN_PX = 10; // covers stroke widths and vertex handles
 const REFERENCE_ALPHA = 0.55;
+const NEAR_WHITE_CHANNEL = 0xd0;
+const COLOR_ON_LIGHT = '#202030';
+
+/**
+ * Colour as shown on the current theme. Like CAD colour 7, near-white turns dark
+ * on a light background.
+ */
+export function displayColor(color: string, isDark: boolean): string {
+  if (isDark) return color;
+  const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(color);
+  if (!m) return color;
+  const nearWhite = m.slice(1).every((c) => parseInt(c, 16) >= NEAR_WHITE_CHANNEL);
+  return nearWhite ? COLOR_ON_LIGHT : color;
+}
 
 export interface DraftShape {
   type: 'rect' | 'circle' | 'fillet-preview' | 'polygon' | 'line';
@@ -92,6 +106,9 @@ export class CanvasRenderer {
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
   private isDark: boolean;
+  /** Reference lines drawn off screen, so that moving the mouse does not redraw them. */
+  private referenceCanvas: HTMLCanvasElement | null = null;
+  private referenceKey: unknown[] = [];
 
   constructor(canvas: HTMLCanvasElement, isDark = true) {
     this.canvas = canvas;
@@ -153,7 +170,7 @@ export class CanvasRenderer {
     // Reference lines (underlay, drawn below the shapes)
     const layerMap = new Map(state.layers.map((l) => [l.name, l]));
     if (state.showReferences && state.references.length > 0) {
-      this.drawReferences(state.references, layerMap, vt);
+      this.drawReferenceLayer(state, layerMap, vt);
     }
 
     // Shapes
@@ -455,8 +472,29 @@ export class CanvasRenderer {
     ctx.stroke();
   }
 
-  private drawReferences(lines: ReferenceLine[], layerMap: Map<string, Layer>, vt: ViewTransform): void {
-    const ctx = this.ctx;
+  private drawReferenceLayer(state: AppState, layerMap: Map<string, Layer>, vt: ViewTransform): void {
+    const { width, height } = this.canvas;
+    if (width === 0 || height === 0) return;
+    const cache = this.referenceCanvas ??= document.createElement('canvas');
+    const key = [state.references, state.layers, vt.zoom, vt.panX, vt.panY, width, height, this.isDark];
+    if (key.some((value, i) => value !== this.referenceKey[i])) {
+      cache.width = width; // also clears the canvas
+      cache.height = height;
+      const cacheCtx = cache.getContext('2d');
+      if (!cacheCtx) return;
+      cacheCtx.setTransform(this.ctx.getTransform());
+      this.drawReferences(cacheCtx, state.references, layerMap, vt);
+      this.referenceKey = key;
+    }
+    this.ctx.save();
+    this.ctx.setTransform(1, 0, 0, 1, 0, 0); // copy device pixels one to one
+    this.ctx.drawImage(cache, 0, 0);
+    this.ctx.restore();
+  }
+
+  private drawReferences(
+    ctx: CanvasRenderingContext2D, lines: ReferenceLine[], layerMap: Map<string, Layer>, vt: ViewTransform,
+  ): void {
     const byLayer = new Map<string, ReferenceLine[]>();
     for (const line of lines) {
       if (layerMap.get(line.layer)?.visible === false) continue;
@@ -471,7 +509,7 @@ export class CanvasRenderer {
     ctx.lineWidth = 1;
     ctx.setLineDash([]);
     for (const [name, group] of byLayer) {
-      ctx.strokeStyle = layerMap.get(name)?.color ?? COLORS.shape;
+      ctx.strokeStyle = displayColor(layerMap.get(name)?.color ?? COLORS.shape, this.isDark);
       // One path per colour: stroking many small paths is much slower.
       ctx.beginPath();
       for (const line of group) {
@@ -504,7 +542,7 @@ export class CanvasRenderer {
     layer?: Layer,
   ): void {
     const ctx = this.ctx;
-    const strokeColor = selected ? COLORS.shapeSelected : (layer?.color ?? COLORS.shape);
+    const strokeColor = selected ? COLORS.shapeSelected : displayColor(layer?.color ?? COLORS.shape, this.isDark);
     const fillColor = hexToRgba(strokeColor, selected ? 0.25 : 0.15);
     ctx.lineWidth = 1;
 

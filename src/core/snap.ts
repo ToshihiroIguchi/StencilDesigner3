@@ -1,6 +1,6 @@
-import type { Point, Polygon, ReferenceLine, Ring } from '../types';
+import type { Point, Polygon, Ring } from '../types';
 import { dist, isRingCircleLike, ringCentroid, midpoint, snapToGrid, snapToGridShifted } from './geometry';
-import { referenceBbox } from './reference';
+import type { ReferenceIndex, ReferenceSegment } from './reference';
 
 export type SnapKind = 'grid' | 'vertex' | 'midpoint' | 'center' | 'edge';
 
@@ -31,15 +31,15 @@ function rings(shape: Polygon): { ring: Ring; ringIndex: number }[] {
   ];
 }
 
-/** True when no point of the line can be closer to p than maxDist. */
-function isOutOfReach(p: Point, line: ReferenceLine, maxDist: number): boolean {
-  const bb = referenceBbox(line);
-  return p.x < bb.minX - maxDist || p.x > bb.maxX + maxDist
-    || p.y < bb.minY - maxDist || p.y > bb.maxY + maxDist;
+/** Reference lines that can be snapped to. */
+export interface ReferenceSnapSource {
+  index: ReferenceIndex;
+  hiddenLayers: ReadonlySet<string>;
 }
 
 /**
- * Find the best snap point for worldPt.
+ * Find the best snap point for worldPt. A caller that only wants results closer
+ * than `limit` can pass it to search the reference lines less widely.
  *
  * Priority (two-tier):
  *   Tier 1 — center / vertex / midpoint (all compete; whichever is closest wins)
@@ -53,7 +53,8 @@ export function findSnap(
   snapRadius: number,
   excludeShapeId?: string,
   gridOrigin?: Point,
-  references: ReferenceLine[] = [],
+  references?: ReferenceSnapSource,
+  limit = snapRadius,
 ): SnapResult {
   let best: SnapResult = { point: worldPt, kind: 'grid' };
   let bestDist = snapRadius;
@@ -89,25 +90,36 @@ export function findSnap(
     }
   }
   // Reference lines snap without a ref, so anchors placed on them stay free. Shapes win ties.
-  for (const line of references) {
-    if (isOutOfReach(worldPt, line, bestDist)) continue;
-    const pts = line.points;
-    for (let i = 0; i < pts.length; i++) {
-      const d = dist(worldPt, pts[i]);
+  const nearby: ReferenceSegment[] = references
+    ? references.index.query(worldPt, limit, references.hiddenLayers)
+    : [];
+  for (const { line, start } of nearby) {
+    const a = line.points[start];
+    const b = line.points[start + 1];
+    for (const v of start === 0 ? [a, b] : [b]) {
+      const d = dist(worldPt, v);
       if (d < bestDist) {
         bestDist = d;
-        best = { point: { x: pts[i].x, y: pts[i].y }, kind: 'vertex' };
+        best = { point: { x: v.x, y: v.y }, kind: 'vertex' };
       }
-      if (i === 0) continue;
-      const mp = midpoint(pts[i - 1], pts[i]);
-      const md = dist(worldPt, mp);
-      if (md < bestDist) {
-        bestDist = md;
-        best = { point: mp, kind: 'midpoint' };
-      }
+    }
+    const mp = midpoint(a, b);
+    const md = dist(worldPt, mp);
+    if (md < bestDist) {
+      bestDist = md;
+      best = { point: mp, kind: 'midpoint' };
     }
   }
   if (bestDist < snapRadius) return best;
+
+  const gridResult = (): SnapResult => ({
+    point: gridOrigin ? snapToGridShifted(worldPt, gridSize, gridOrigin) : snapToGrid(worldPt, gridSize),
+    kind: 'grid',
+  });
+  // A point farther than the limit still takes priority over any edge.
+  if (limit < snapRadius && references?.index.hasSnapPointWithin(worldPt, snapRadius, references.hiddenLayers)) {
+    return gridResult();
+  }
 
   // ── Tier 2: edge nearest point ──
   for (const shape of shapes) {
@@ -124,21 +136,17 @@ export function findSnap(
       }
     }
   }
-  for (const line of references) {
-    if (isOutOfReach(worldPt, line, bestDist)) continue;
-    const pts = line.points;
-    for (let i = 1; i < pts.length; i++) {
-      const { point: np } = nearestOnSegment(worldPt, pts[i - 1], pts[i]);
-      const d = dist(worldPt, np);
-      if (d < bestDist) {
-        bestDist = d;
-        best = { point: np, kind: 'edge' };
-      }
+  for (const { line, start } of nearby) {
+    const { point: np } = nearestOnSegment(worldPt, line.points[start], line.points[start + 1]);
+    const d = dist(worldPt, np);
+    if (d < bestDist) {
+      bestDist = d;
+      best = { point: np, kind: 'edge' };
     }
   }
   if (bestDist < snapRadius) return best;
 
-  return { point: gridOrigin ? snapToGridShifted(worldPt, gridSize, gridOrigin) : snapToGrid(worldPt, gridSize), kind: 'grid' };
+  return gridResult();
 }
 
 export interface SelectionSnapResult {
@@ -157,7 +165,7 @@ export function findSelectionSnap(
   gridSize: number,
   snapRadius: number,
   gridOrigin?: Point,
-  references: ReferenceLine[] = [],
+  references?: ReferenceSnapSource,
 ): SelectionSnapResult {
   const rawDx = currentMouseWorld.x - dragStartWorld.x;
   const rawDy = currentMouseWorld.y - dragStartWorld.y;
@@ -186,7 +194,7 @@ export function findSelectionSnap(
 
   let bestDist = snapRadius;
 
-  if (staticShapes.length > 0 || references.length > 0) {
+  if (staticShapes.length > 0 || references) {
     for (const v of movingVertices) {
       // Find where this vertex would end up under raw mouse dragging
       const vDragged = {
@@ -194,8 +202,15 @@ export function findSelectionSnap(
         y: Math.round(v.y + rawDy),
       };
 
+      // Only a reference line closer than the best candidate can improve it. Testing that
+      // first keeps large selections responsive over a dense underlay.
+      if (staticShapes.length === 0
+        && !references?.index.hasSegmentWithin(vDragged, bestDist, references.hiddenLayers)) continue;
+
       // Check if this dragged vertex snaps to any static shape within snapRadius
-      const snapRes = findSnap(vDragged, staticShapes, gridSize, snapRadius, undefined, gridOrigin, references);
+      const snapRes = findSnap(
+        vDragged, staticShapes, gridSize, snapRadius, undefined, gridOrigin, references, bestDist,
+      );
       if (snapRes.kind !== 'grid') {
         const d = dist(vDragged, snapRes.point);
         if (d < bestDist) {
