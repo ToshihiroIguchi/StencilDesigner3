@@ -381,6 +381,10 @@
         <input id="dxf-import-gap" type="number" min="0.01" max="1" step="0.01" value="0.01" style="width:80px;background:var(--bg2);border:1px solid var(--border);color:var(--fg);padding:2px 6px;border-radius:3px;font-size:12px">
       </div>
       <div style="color:var(--fg2);font-size:11px" id="dxf-import-gap-hint">Joins line ends into closed shapes. Large values may connect unrelated lines.</div>
+      <label id="dxf-import-hidden-row" style="display:none;align-items:center;gap:6px;cursor:pointer" title="Objects set invisible in the drawing, such as the other states of dynamic blocks">
+        <input id="dxf-import-hidden" type="checkbox">
+        <span id="dxf-import-hidden-label">Also import hidden objects</span>
+      </label>
       <label id="dxf-import-refs-row" style="display:flex;align-items:center;gap:6px;cursor:pointer" title="Shown and snappable, but not exported or checked by the DRC">
         <input id="dxf-import-refs" type="checkbox" checked>
         <span id="dxf-import-refs-label">Import reference lines</span>

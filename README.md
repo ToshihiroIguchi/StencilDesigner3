@@ -362,6 +362,8 @@ Import and export actions live in the **File** menu in the header. You can also 
 #### Importing CAD Drawings
 A DXF or DWG import opens in a **new document** named after the file, so the current drawing is left untouched. If the current document is empty, it is used instead.
 
+**Hidden objects:** objects set invisible in the drawing, such as the inactive states of dynamic blocks, are not imported. Check **Also import hidden objects** in the import dialog to include them. (Hidden or frozen layers are imported as hidden layers.)
+
 **Reference lines:** lines that do not close into a shape, and outlines too degenerate to become one, can be imported as reference lines (on by default in the import dialog). They are displayed and can be snapped to, but are not exported to DXF or PDF, not checked by the DRC, and cannot be edited. Use the **Reference Lines** panel to hide or remove them.
 
 #### Import DXF

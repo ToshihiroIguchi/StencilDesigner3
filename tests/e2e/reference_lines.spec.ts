@@ -110,3 +110,29 @@ test('unchecking the option leaves nothing to import from an open-line drawing',
 
   await expect(page.locator('#dxf-import-ok')).toBeDisabled();
 });
+
+test('hidden objects are imported only when requested', async ({ page }) => {
+  await boot(page);
+  // One visible and one invisible (group code 60) circle.
+  const dxf = [
+    '0', 'SECTION', '2', 'ENTITIES',
+    '0', 'CIRCLE', '8', '0', '10', '0', '20', '0', '40', '1',
+    '0', 'CIRCLE', '8', '0', '60', '1', '10', '5', '20', '0', '40', '1',
+    '0', 'ENDSEC', '0', 'EOF', '',
+  ].join('\n');
+  const load = () => page.locator('#dxf-file-input').setInputFiles({
+    name: 'hidden.dxf', mimeType: 'application/dxf', buffer: Buffer.from(dxf),
+  });
+
+  await load();
+  await expect(page.locator('#dxf-import-hidden-label')).toHaveText('Also import hidden objects (1)');
+  await expect(page.locator('#dxf-import-layers')).toContainText('(1 shapes)');
+  await page.locator('#dxf-import-hidden').check();
+  await expect(page.locator('#dxf-import-layers')).toContainText('(2 shapes)');
+  await page.locator('#dxf-import-ok').click();
+  await expect.poll(() => counts(page)).toEqual({ shapes: 2, references: 0 });
+
+  // The option starts unchecked again.
+  await load();
+  await expect(page.locator('#dxf-import-hidden')).not.toBeChecked();
+});

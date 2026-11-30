@@ -9,7 +9,7 @@
 // Angles follow the DWG/libredwg convention (radians; verified empirically, spec
 // §8). arcToPoints takes degrees, so we convert.
 
-import type { Ring, Vertex } from '../types';
+import type { Vertex } from '../types';
 import { vertex } from '../core/vertex';
 import {
   buildImportResult,
@@ -20,6 +20,10 @@ import {
   mtextAlignment,
   textAlignment,
   moveToReferencePaths,
+  hiddenMarker,
+  type ImportSegment,
+  type ImportRing,
+  type ImportAnnotation,
   solidOutline,
   type OpenPath,
   type TextAlignment,
@@ -29,7 +33,6 @@ import type {
   DwgTextEntity, DwgTextBase, DwgAttribEntity, DwgMTextEntity, DwgSolidEntity, DwgLeaderEntity,
   DwgHatchEntity, DwgLineEdge, DwgArcEdge, DwgEllipseEdge, DwgSplineEdge,
 } from '@mlightcad/libredwg-web';
-import type { Annotation } from '../types';
 import { getLibreDwg } from './libredwg';
 import { lineweightFromDwgIndex } from '../core/lineweight';
 import { rgbIntToHex } from '../dxf/aci';
@@ -147,9 +150,10 @@ export function hatchOutlines(hatch: DwgHatchEntity): Pt[][] {
  * ImportResult. Called by importDwg, and usable directly in tests by passing a DB.
  */
 export function convertDwgDatabase(db: DwgDatabase, options: BuildImportOptions = {}): ImportResult {
-  const segments: Array<{ seg: [Vertex, Vertex]; layer: string }> = [];
-  const closedRings: Array<{ ring: Ring; layer: string }> = [];
-  const ignoredCounts: Record<string, number> = {};
+  const segments: ImportSegment[] = [];
+  const closedRings: ImportRing[] = [];
+  const visibleIgnored: Record<string, number> = {};
+  const hiddenIgnored: Record<string, number> = {};
 
   // Resolve units from header if present, falling back to options or mm default
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -160,9 +164,12 @@ export function convertDwgDatabase(db: DwgDatabase, options: BuildImportOptions 
   const unitName = options.unitName ?? resolved.unitName;
 
   const blockMap = buildBlockMap(db.tables?.BLOCK_RECORD?.entries ?? []);
-  const placed = flattenEntities(db.entities ?? [], blockMap, ignoredCounts);
-  const annotations: Annotation[] = [];
+  const placed = flattenEntities(db.entities ?? [], blockMap, visibleIgnored, hiddenIgnored);
+  const annotations: ImportAnnotation[] = [];
   const referencePaths: OpenPath[] = [];
+  let hiddenCount = Object.values(hiddenIgnored).reduce((n, c) => n + c, 0);
+  /** Counts of the entity being converted. */
+  let ignoredCounts = visibleIgnored;
   const ignore = (type: string) => { ignoredCounts[type] = (ignoredCounts[type] ?? 0) + 1; };
   /** Converts and records a text entity; (x, y) is its anchor in drawing space. */
   const addText = (
@@ -187,8 +194,14 @@ export function convertDwgDatabase(db: DwgDatabase, options: BuildImportOptions 
     referencePaths.push({ layer, points: toVertices(matrix, pts, scale) });
   };
 
-  for (const { entity, matrix, referenceOnly } of placed) {
+  for (const { entity, matrix, referenceOnly, hidden: hiddenEntity } of placed) {
     const layer = entity.layer ?? '0';
+    // Bit 1 of the flags hides an attribute.
+    const hidden = hiddenEntity
+      || (entity.type === 'ATTRIB' && !!((entity as DwgAttribEntity).flags & 1));
+    ignoredCounts = hidden ? hiddenIgnored : visibleIgnored;
+    if (hidden) hiddenCount++;
+    const markHidden = hiddenMarker({ segments, closedRings, referencePaths, annotations });
     const segmentStart = segments.length;
     const ringStart = closedRings.length;
     try {
@@ -315,9 +328,7 @@ export function convertDwgDatabase(db: DwgDatabase, options: BuildImportOptions 
           break;
         }
         case 'ATTRIB': {
-          const e = entity as DwgAttribEntity;
-          // Bit 1 of the flags hides an attribute.
-          if (!(e.flags & 1)) addSingleLineText(entity.type, matrix, e.text, layer);
+          addSingleLineText(entity.type, matrix, (entity as DwgAttribEntity).text, layer);
           break;
         }
         case 'MTEXT': {
@@ -359,8 +370,9 @@ export function convertDwgDatabase(db: DwgDatabase, options: BuildImportOptions 
         }
       }
       if (referenceOnly) moveToReferencePaths(segments, segmentStart, closedRings, ringStart, referencePaths);
+      if (hidden) markHidden();
     } catch {
-      ignoredCounts['_error'] = (ignoredCounts['_error'] ?? 0) + 1;
+      ignore('_error');
     }
   }
 
@@ -377,10 +389,10 @@ export function convertDwgDatabase(db: DwgDatabase, options: BuildImportOptions 
     plot: l.plotFlag !== 0,
   }));
 
-  const result = buildImportResult(segments, closedRings, rawLayers, {
+  return buildImportResult(segments, closedRings, rawLayers, {
     ...options, unitName, scale, referencePaths, annotations,
+    ignoredCounts: visibleIgnored, hiddenIgnoredCounts: hiddenIgnored, hiddenCount,
   });
-  return { ...result, ignoredCounts: { ...result.ignoredCounts, ...ignoredCounts } };
 }
 
 /** Binary version code of R2000, the first DWG format that stores layer lineweights. */

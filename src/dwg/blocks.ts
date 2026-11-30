@@ -83,6 +83,8 @@ export interface PlacedEntity {
   matrix: Mat;
   /** Part of an annotation object such as a dimension: shown, but never made into a shape. */
   referenceOnly?: boolean;
+  /** Set invisible in the drawing, directly or through the block that contains it. */
+  hidden?: boolean;
 }
 
 const MAX_DEPTH = 16;
@@ -102,27 +104,31 @@ export function isOcsMirrored(ext: { z?: number } | undefined): boolean {
  * Paper space entities are skipped unless the drawing has no model space entities.
  * Cycles are guarded by `visited` (block-name set); runaway recursion by a depth limit.
  * Attributes of an INSERT and the anonymous block of a DIMENSION are expanded too.
- * What cannot be expanded is counted in `skipped`.
+ * What cannot be expanded is counted in `skipped`, or in `hiddenSkipped` when it is hidden.
  */
 export function flattenEntities(
   entities: DwgEntity[],
   blockMap: Map<string, DwgBlockRecordTableEntry>,
   skipped: Record<string, number> = {},
+  hiddenSkipped: Record<string, number> = {},
 ): PlacedEntity[] {
   const out: PlacedEntity[] = [];
   const skipPaperSpace = entities.some((e) => !e.isInPaperSpace);
 
-  const skip = (reason: string) => { skipped[reason] = (skipped[reason] ?? 0) + 1; };
+  const skip = (reason: string, hidden: boolean) => {
+    const counts = hidden ? hiddenSkipped : skipped;
+    counts[reason] = (counts[reason] ?? 0) + 1;
+  };
   const findBlock = (name: unknown) => (typeof name === 'string'
     ? blockMap.get(name) ?? blockMap.get(name.toUpperCase()) ?? blockMap.get(name.toLowerCase())
     : undefined);
 
   function recurse(
     ents: DwgEntity[], matrix: Mat, visited: Set<string>, depth: number,
-    parentLayer?: string, referenceOnly = false,
+    parentLayer?: string, referenceOnly = false, parentHidden = false,
   ): void {
     if (depth > MAX_DEPTH) {
-      skip('NESTED_TOO_DEEP');
+      skip('NESTED_TOO_DEEP', parentHidden);
       return;
     }
     // Attributes can be listed both on their INSERT and beside it.
@@ -137,14 +143,16 @@ export function flattenEntities(
       const effectiveLayer = (ent.layer === '0' || !ent.layer) && parentLayer ? parentLayer : (ent.layer ?? '0');
       const resolvedEnt = ent.layer !== effectiveLayer ? { ...ent, layer: effectiveLayer } : ent;
 
+      const hidden = parentHidden || ent.isVisible === false;
+
       if (ent.type === 'DIMENSION') {
         const name = (ent as DwgEntity & { name?: string }).name;
         const block = findBlock(name);
         if (block) {
           // The block holds the dimension as drawn, in the coordinates of its owner.
-          recurse(block.entities ?? [], matrix, visited, depth + 1, effectiveLayer, true);
+          recurse(block.entities ?? [], matrix, visited, depth + 1, effectiveLayer, true, hidden);
         } else {
-          skip('MISSING_BLOCK');
+          skip('MISSING_BLOCK', hidden);
         }
       } else if (ent.type === 'INSERT') {
         const ins = ent as DwgInsertEntity;
@@ -152,16 +160,19 @@ export function flattenEntities(
         // Attribute coordinates are already placed, so the block transform does not apply.
         for (const attrib of ins.attribs ?? []) {
           const layer = (attrib.layer === '0' || !attrib.layer) ? effectiveLayer : attrib.layer;
-          out.push({ entity: { ...attrib, type: 'ATTRIB', layer }, matrix, referenceOnly });
+          out.push({
+            entity: { ...attrib, type: 'ATTRIB', layer }, matrix, referenceOnly,
+            hidden: hidden || attrib.isVisible === false,
+          });
         }
         const block = findBlock(blockName);
         if (!block) {
-          skip('MISSING_BLOCK');
+          skip('MISSING_BLOCK', hidden);
           continue;
         }
         const blockKey = String(block.name ?? blockName).toUpperCase();
         if (visited.has(blockKey)) {
-          skip('NESTED_TOO_DEEP');
+          skip('NESTED_TOO_DEEP', hidden);
           continue;
         } // cycle guard (canonical name)
         const cols = Math.max(1, ins.columnCount ?? 1);
@@ -187,11 +198,11 @@ export function flattenEntities(
             let cellM = multiply(offset, baseM);
             // OCS with extrusion z<0: arbitrary-axis x axis is (-1,0,0), y axis (0,1,0)
             if (isOcsMirrored(ins.extrusionDirection)) cellM = multiply(OCS_MIRROR_X, cellM);
-            recurse(block.entities ?? [], multiply(matrix, cellM), nextVisited, depth + 1, insLayer, referenceOnly);
+            recurse(block.entities ?? [], multiply(matrix, cellM), nextVisited, depth + 1, insLayer, referenceOnly, hidden);
           }
         }
       } else {
-        out.push({ entity: resolvedEnt, matrix, referenceOnly });
+        out.push({ entity: resolvedEnt, matrix, referenceOnly, hidden });
       }
     }
   }
