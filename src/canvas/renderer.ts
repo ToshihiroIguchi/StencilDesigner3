@@ -952,7 +952,7 @@ export class CanvasRenderer {
       if (layer && !layer.visible) continue;
       const selected = selectedIds.has(dim.id);
       const { p1, p2, frozen } = resolveDimension(dim, shapes);
-      const baseColor = selected ? COLORS.shapeSelected : (layer?.color ?? '#888888');
+      const baseColor = selected ? COLORS.shapeSelected : displayColor(layer?.color ?? '#888888', this.isDark);
       const color = frozen ? '#7a7a8a' : baseColor;
       this.drawOneDimension(dim.kind, p1, p2, dim.offset, color, unit, vt, frozen, shapes);
     }
@@ -1187,7 +1187,7 @@ export class CanvasRenderer {
       if (layer && !layer.visible) continue;
 
       const isSelected = selectedIds.has(ann.id);
-      const color = isSelected ? COLORS.shapeSelected : (layer?.color ?? '#aabbdd');
+      const color = isSelected ? COLORS.shapeSelected : displayColor(layer?.color ?? '#aabbdd', this.isDark);
       const cp = worldToCanvas(ann.origin.x, ann.origin.y, vt);
       const sizePx = Math.max(6, ann.heightUm * vt.zoom);
       const lineHeightPx = sizePx * 1.2;

@@ -23,14 +23,13 @@ import {
   ImportBatchCommand,
   RemoveReferencesCommand,
 } from '../state/commands';
-import { normalizeAll } from '../normalize';
 import { loadPrefs } from '../state/autosave';
 import {
   listDocs, loadDoc, saveDoc, createDoc, deleteDoc, renameDoc,
   getCurrentDocId, setCurrentDocId,
   migrateLegacyKey, uniqueUntitledName, uniqueDocName, markDirty, getIsDirty, startDocAutosave, setAutosavePaused,
 } from '../state/docStore';
-import { importDxf, rechainImport, DEFAULT_GAP_TOLERANCE_UM, type ImportResult } from '../dxf/importer';
+import { importDxf, rechainImport, DEFAULT_GAP_TOLERANCE_UM, type ImportResult, normalizeKeepingOutlines, type OpenPath } from '../dxf/importer';
 import { decodeDxf } from '../dxf/encoding';
 import { downloadDxf } from '../dxf/exporter';
 import { downloadPdf } from '../pdf/exporter';
@@ -1287,7 +1286,7 @@ export class App {
     layersDiv.appendChild(note);
 
     const formatIgnoredType = (type: string) => {
-      if (type === 'DROPPED_DEGENERATE') return 'degenerate shapes (< 3 points)';
+      if (type === 'DROPPED_DEGENERATE') return 'degenerate shapes';
       if (type === 'OPEN_PATHS') return 'open line/arc paths';
       return type;
     };
@@ -1302,7 +1301,7 @@ export class App {
       }
       const pathCount = result.openPaths?.length ?? 0;
       refsRow.style.display = pathCount > 0 ? 'flex' : 'none';
-      refsLabel.textContent = `Import ${pathCount} open lines as reference lines`;
+      refsLabel.textContent = `Import ${pathCount} lines as reference lines`;
       const ignored = Object.entries(result.ignoredCounts)
         .map(([type, count]): [string, number] => {
           if (!refsInput.checked) return [type, count];
@@ -1377,15 +1376,15 @@ export class App {
           return;
         }
 
-        const polygonsToImport = ratio === 1
-          ? basePolys
-          : normalizeAll(
-              basePolys.map((p) => ({
-                ...p,
-                outer: p.outer.map((v) => ({ ...v, x: Math.round(v.x * ratio), y: Math.round(v.y * ratio) })),
-                holes: p.holes.map((h) => h.map((v) => ({ ...v, x: Math.round(v.x * ratio), y: Math.round(v.y * ratio) }))),
-              }))
-            );
+        // Scaling down can collapse shapes; their outlines are kept like other degenerate ones.
+        const scaled = normalizeKeepingOutlines(ratio === 1
+          ? []
+          : basePolys.map((p) => ({
+              ...p,
+              outer: p.outer.map((v) => ({ ...v, x: Math.round(v.x * ratio), y: Math.round(v.y * ratio) })),
+              holes: p.holes.map((h) => h.map((v) => ({ ...v, x: Math.round(v.x * ratio), y: Math.round(v.y * ratio) }))),
+            })));
+        const polygonsToImport = ratio === 1 ? basePolys : scaled.polygons;
 
         let newDocName: string | null = null;
         try {
@@ -1424,13 +1423,18 @@ export class App {
             heightUm: Math.max(1, Math.round(a.heightUm * ratio)),
           }));
 
-        const referencesToImport = basePaths
-          .map((p) => ({
-            id: newId(),
-            layer: knownLayers.has(p.layer) ? p.layer : state.activeLayerName,
-            points: dedupePoints(p.points.map((v) => ({ x: Math.round(v.x * ratio), y: Math.round(v.y * ratio) }))),
-          }))
-          .filter((r) => r.points.length >= 2);
+        const toReference = (p: OpenPath, factor: number) => ({
+          id: newId(),
+          layer: knownLayers.has(p.layer) ? p.layer : state.activeLayerName,
+          points: dedupePoints(p.points.map((v) => ({ x: Math.round(v.x * factor), y: Math.round(v.y * factor) }))),
+        });
+        const scaledPaths = basePaths.map((p) => toReference(p, ratio));
+        const referencesToImport = [
+          ...scaledPaths.filter((r) => r.points.length >= 2),
+          // Already in document units.
+          ...(refsInput.checked ? scaled.paths.map((p) => toReference(p, 1)) : []),
+        ];
+        const collapsedLines = scaledPaths.filter((r) => r.points.length < 2).length;
 
         // Newly imported reference lines must be visible.
         if (referencesToImport.length > 0) this.history.state.showReferences = true;
@@ -1440,8 +1444,8 @@ export class App {
         markDirty();
         this.fitToContent();
 
-        const dropped = (result.ignoredCounts['DROPPED_DEGENERATE'] ?? 0) -
-          (refsInput.checked ? result.degenerateAsPaths ?? 0 : 0);
+        const dropped = (result.ignoredCounts['DROPPED_DEGENERATE'] ?? 0) + scaled.degenerateCount -
+          (refsInput.checked ? (result.degenerateAsPaths ?? 0) + scaled.degenerateAsPaths : 0);
         let msg = `Imported ${polygonsToImport.length} shapes` +
           (annotationsToImport.length > 0 ? ` and ${annotationsToImport.length} text notes` : '') +
           (referencesToImport.length > 0 ? ` and ${referencesToImport.length} reference lines` : '') +
@@ -1454,6 +1458,9 @@ export class App {
         }
         if (dropped) {
           msg += ` (${dropped} degenerate shapes skipped)`;
+        }
+        if (collapsedLines > 0) {
+          msg += ` (${collapsedLines} lines too small at this scale skipped)`;
         }
         if (newDocName) {
           msg += ` Opened as new document "${newDocName}".`;

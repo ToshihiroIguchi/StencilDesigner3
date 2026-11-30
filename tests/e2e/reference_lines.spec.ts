@@ -8,6 +8,7 @@ const OPEN_DXF = [
   '0', 'ENDSEC', '0', 'EOF', '',
 ].join('\n');
 
+// `window.__app` is an untyped test hook, hence the `any` casts below.
 async function boot(page: Page): Promise<void> {
   await page.goto('/');
   await page.waitForFunction(() => (window as any).__app !== undefined);
@@ -31,7 +32,7 @@ test('open lines are imported as reference lines that persist and can be removed
   await expect(page.locator('#reference-panel')).toBeHidden();
 
   await openImportDialog(page);
-  await expect(page.locator('#dxf-import-refs-label')).toHaveText('Import 1 open lines as reference lines');
+  await expect(page.locator('#dxf-import-refs-label')).toHaveText('Import 1 lines as reference lines');
   await page.locator('#dxf-import-ok').click();
 
   await expect(page.locator('#reference-count')).toHaveText('1 line(s)');
@@ -80,6 +81,25 @@ test('the canvas follows the visibility of reference lines', async ({ page }) =>
 
   await page.locator('#btn-reference-remove').click();
   expect(differ(await pixels(), hidden)).toBe(false);
+});
+
+test('shapes that collapse when scaled down become reference lines', async ({ page }) => {
+  await boot(page);
+  // A 10 x 0.1 outline: read as micrometres it has no height left.
+  const dxf = [
+    '0', 'SECTION', '2', 'ENTITIES',
+    '0', 'LWPOLYLINE', '8', '0', '90', '4', '70', '1',
+    '10', '0', '20', '0', '10', '10', '20', '0', '10', '10', '20', '0.1', '10', '0', '20', '0.1',
+    '0', 'ENDSEC', '0', 'EOF', '',
+  ].join('\n');
+  await page.locator('#dxf-file-input').setInputFiles({
+    name: 'tiny.dxf', mimeType: 'application/dxf', buffer: Buffer.from(dxf),
+  });
+  await page.locator('#dxf-import-unit').selectOption('um');
+  await page.locator('#dxf-import-ok').click();
+
+  await expect(page.locator('#reference-panel')).toBeVisible();
+  expect(await counts(page)).toEqual({ shapes: 0, references: 1 });
 });
 
 test('unchecking the option leaves nothing to import from an open-line drawing', async ({ page }) => {

@@ -117,7 +117,7 @@ export function convertDwgDatabase(db: DwgDatabase, options: BuildImportOptions 
           const isClosed = !!(e.flag & 1);
           const mm = expandVertsMm(mirrorPolyVerts(e.vertices ?? [], isOcsMirrored(e.extrusionDirection)), isClosed);
           const verts = toVertices(matrix, mm, scale);
-          if (isClosed) { if (verts.length >= 3) closedRings.push({ ring: verts, layer }); }
+          if (isClosed) closedRings.push({ ring: verts, layer });
           else pushSegments(verts, layer, segments);
           break;
         }
@@ -126,7 +126,7 @@ export function convertDwgDatabase(db: DwgDatabase, options: BuildImportOptions 
           const isClosed = !!(e.flag & 1);
           const mm = expandVertsMm(mirrorPolyVerts(e.vertices ?? [], isOcsMirrored(e.extrusionDirection)), isClosed);
           const verts = toVertices(matrix, mm, scale);
-          if (isClosed) { if (verts.length >= 3) closedRings.push({ ring: verts, layer }); }
+          if (isClosed) closedRings.push({ ring: verts, layer });
           else pushSegments(verts, layer, segments);
           break;
         }
@@ -135,7 +135,7 @@ export function convertDwgDatabase(db: DwgDatabase, options: BuildImportOptions 
           const isClosed = !!(e.flag & 1);
           const mm: Pt[] = (e.vertices ?? []).map((v) => ({ x: v.x, y: v.y }));
           const verts = toVertices(matrix, mm, scale);
-          if (isClosed) { if (verts.length >= 3) closedRings.push({ ring: verts, layer }); }
+          if (isClosed) closedRings.push({ ring: verts, layer });
           else pushSegments(verts, layer, segments);
           break;
         }
@@ -154,7 +154,7 @@ export function convertDwgDatabase(db: DwgDatabase, options: BuildImportOptions 
           const cx = isOcsMirrored(e.extrusionDirection) ? -e.center.x : e.center.x;
           const mm = arcPointsMm(cx, e.center.y, e.radius, 0, 360, true);
           const verts = toVertices(matrix, mm.slice(0, -1), scale);
-          if (verts.length >= 3) closedRings.push({ ring: verts, layer });
+          closedRings.push({ ring: verts, layer });
           break;
         }
         case 'ELLIPSE': {
@@ -173,7 +173,7 @@ export function convertDwgDatabase(db: DwgDatabase, options: BuildImportOptions 
           );
           if (isFull) {
             const ring = toVertices(matrix, mm.slice(0, -1), scale);
-            if (ring.length >= 3) closedRings.push({ ring, layer });
+            closedRings.push({ ring, layer });
           } else {
             pushSegments(toVertices(matrix, mm, scale), layer, segments);
           }
@@ -216,7 +216,7 @@ export function convertDwgDatabase(db: DwgDatabase, options: BuildImportOptions 
               && verts[0].y === verts[verts.length - 1].y)
               ? verts.slice(0, -1)
               : verts;
-            if (ring.length >= 3) closedRings.push({ ring, layer });
+            closedRings.push({ ring, layer });
           } else {
             pushSegments(verts, layer, segments);
           }
