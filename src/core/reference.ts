@@ -48,19 +48,27 @@ export interface ReferenceSegment {
   start: number;
 }
 
-/** Segments covering more cells than this are checked by every query instead. */
+/** A segment covering more cells than this goes to a coarser grid level. */
 const MAX_CELLS_PER_SEGMENT = 64;
+/** Cell size ratio between two grid levels. */
+const LEVEL_SCALE = 4;
 
-/** Uniform grid over the segments of the reference lines, for proximity queries. */
+interface GridLevel {
+  cellSize: number;
+  cols: number;
+  rows: number;
+  cells: Map<number, number[]>;
+}
+
+/**
+ * Grids over the segments of the reference lines, for proximity queries. Long
+ * segments are kept in coarser grids than short ones.
+ */
 export class ReferenceIndex {
   private readonly segments: ReferenceSegment[] = [];
-  private readonly cells = new Map<number, number[]>();
-  private readonly longSegments: number[] = [];
+  private readonly levels: GridLevel[] = [];
   private originX = 0;
   private originY = 0;
-  private cellSize = 1;
-  private cols = 1;
-  private rows = 1;
 
   constructor(lines: ReferenceLine[]) {
     let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
@@ -82,31 +90,40 @@ export class ReferenceIndex {
     const h = maxY - minY;
     this.originX = minX;
     this.originY = minY;
-    this.cellSize = Math.max(1, Math.ceil(Math.sqrt((w * h) / count)), Math.ceil(Math.max(w, h) / count));
-    this.cols = this.cellX(maxX) + 1;
-    this.rows = this.cellY(maxY) + 1;
+    const baseSize = Math.max(1, Math.ceil(Math.sqrt((w * h) / count)), Math.ceil(Math.max(w, h) / count));
 
     for (let id = 0; id < count; id++) {
       const [a, b] = this.ends(id);
-      const x0 = this.cellX(Math.min(a.x, b.x)), x1 = this.cellX(Math.max(a.x, b.x));
-      const y0 = this.cellY(Math.min(a.y, b.y)), y1 = this.cellY(Math.max(a.y, b.y));
-      if ((x1 - x0 + 1) * (y1 - y0 + 1) > MAX_CELLS_PER_SEGMENT) {
-        this.longSegments.push(id);
-        continue;
+      const left = Math.min(a.x, b.x) - minX, right = Math.max(a.x, b.x) - minX;
+      const top = Math.min(a.y, b.y) - minY, bottom = Math.max(a.y, b.y) - minY;
+      let level = 0;
+      let size = baseSize;
+      const span = () => (Math.floor(right / size) - Math.floor(left / size) + 1)
+        * (Math.floor(bottom / size) - Math.floor(top / size) + 1);
+      while (span() > MAX_CELLS_PER_SEGMENT) {
+        level++;
+        size *= LEVEL_SCALE;
       }
-      for (let cy = y0; cy <= y1; cy++) {
-        for (let cx = x0; cx <= x1; cx++) {
-          const key = cy * this.cols + cx;
-          const cell = this.cells.get(key);
+      while (this.levels.length <= level) {
+        const cellSize = baseSize * LEVEL_SCALE ** this.levels.length;
+        this.levels.push({
+          cellSize,
+          cols: Math.floor(w / cellSize) + 1,
+          rows: Math.floor(h / cellSize) + 1,
+          cells: new Map(),
+        });
+      }
+      const grid = this.levels[level];
+      for (let cy = Math.floor(top / size); cy <= Math.floor(bottom / size); cy++) {
+        for (let cx = Math.floor(left / size); cx <= Math.floor(right / size); cx++) {
+          const key = cy * grid.cols + cx;
+          const cell = grid.cells.get(key);
           if (cell) cell.push(id);
-          else this.cells.set(key, [id]);
+          else grid.cells.set(key, [id]);
         }
       }
     }
   }
-
-  private cellX(x: number): number { return Math.floor((x - this.originX) / this.cellSize); }
-  private cellY(y: number): number { return Math.floor((y - this.originY) / this.cellSize); }
 
   private ends(id: number): [Point, Point] {
     const { line, start } = this.segments[id];
@@ -121,8 +138,6 @@ export class ReferenceIndex {
     if (this.segments.length === 0) return false;
     const minX = p.x - radius, maxX = p.x + radius;
     const minY = p.y - radius, maxY = p.y + radius;
-    const x0 = Math.max(0, this.cellX(minX)), x1 = Math.min(this.cols - 1, this.cellX(maxX));
-    const y0 = Math.max(0, this.cellY(minY)), y1 = Math.min(this.rows - 1, this.cellY(maxY));
 
     const consider = (id: number): boolean => {
       const { line, start } = this.segments[id];
@@ -133,7 +148,16 @@ export class ReferenceIndex {
       return !hiddenLayers.has(line.layer) && visit(id);
     };
 
-    const cellCount = Math.max(0, x1 - x0 + 1) * Math.max(0, y1 - y0 + 1);
+    // The cell range of the query on each level.
+    const ranges = this.levels.map(({ cellSize, cols, rows }) => ({
+      x0: Math.max(0, Math.floor((minX - this.originX) / cellSize)),
+      x1: Math.min(cols - 1, Math.floor((maxX - this.originX) / cellSize)),
+      y0: Math.max(0, Math.floor((minY - this.originY) / cellSize)),
+      y1: Math.min(rows - 1, Math.floor((maxY - this.originY) / cellSize)),
+    }));
+    const cellCount = ranges.reduce(
+      (n, r) => n + Math.max(0, r.x1 - r.x0 + 1) * Math.max(0, r.y1 - r.y0 + 1), 0,
+    );
     if (cellCount > this.segments.length) {
       // Zoomed far out: scanning every segment is cheaper than visiting every cell.
       for (let id = 0; id < this.segments.length; id++) {
@@ -141,13 +165,15 @@ export class ReferenceIndex {
       }
       return false;
     }
-    for (let cy = y0; cy <= y1; cy++) {
-      for (let cx = x0; cx <= x1; cx++) {
-        const cell = this.cells.get(cy * this.cols + cx);
-        if (cell?.some(consider)) return true;
+    return this.levels.some(({ cols, cells }, level) => {
+      const { x0, x1, y0, y1 } = ranges[level];
+      for (let cy = y0; cy <= y1; cy++) {
+        for (let cx = x0; cx <= x1; cx++) {
+          if (cells.get(cy * cols + cx)?.some(consider)) return true;
+        }
       }
-    }
-    return this.longSegments.some(consider);
+      return false;
+    });
   }
 
   /**

@@ -366,10 +366,10 @@ A DXF or DWG import opens in a **new document** named after the file, so the cur
 
 #### Import DXF
 Choose **Import DXF…** from the File menu (or drop a `.dxf` file).
-Supported entities: `LWPOLYLINE`, `LINE`. Closed polylines and line loops are converted to polygons.
+Supported entities: `LINE`, `LWPOLYLINE`, `POLYLINE`, `ARC`, `CIRCLE`, `ELLIPSE`, `SPLINE` and `INSERT` block references become shapes or lines; closed polylines and line loops are converted to polygons. `TEXT` and `MTEXT` become text notes. `SOLID` outlines and `DIMENSION` drawings are imported as reference lines (dimension values as text notes). Other entities, such as `HATCH` and `LEADER`, are not imported from DXF.
 
 #### Import DWG
-Choose **Import DWG…** from the File menu (or drop a `.dwg` file). DWG files are decoded by the bundled GNU LibreDWG (WebAssembly) in a Web Worker, so the UI stays responsive on large drawings. Supported entities: `LINE`, `LWPOLYLINE`, `POLYLINE` (2D / 3D), `ARC`, `CIRCLE`, `ELLIPSE`, `SPLINE`, and `INSERT` / `MINSERT` block references (recursively expanded). Unsupported entity types are skipped and reported. All geometry is converted to integer-µm polygons through the same pipeline as DXF.
+Choose **Import DWG…** from the File menu (or drop a `.dwg` file). DWG files are decoded by the bundled GNU LibreDWG (WebAssembly) in a Web Worker, so the UI stays responsive on large drawings. Supported entities: `LINE`, `LWPOLYLINE`, `POLYLINE` (2D / 3D), `ARC`, `CIRCLE`, `ELLIPSE`, `SPLINE`, and `INSERT` / `MINSERT` block references (recursively expanded). `TEXT`, `MTEXT` and block attributes become text notes. `HATCH` boundaries, `SOLID`, `TRACE`, `LEADER` and `DIMENSION` drawings are imported as reference lines only, never as shapes (dimension values as text notes). Unsupported entity types, missing blocks and over-nested blocks are skipped and reported. All geometry is converted to integer-µm polygons through the same pipeline as DXF.
 
 #### Export DXF
 Choose **Export DXF** from the File menu to download shapes as `LWPOLYLINE` entities and notes as `MTEXT` entities on their corresponding layers. (DWG export is not supported.)
@@ -682,6 +682,7 @@ src/
 │   ├── exporter.ts       — Polygon[] → DXF LWPOLYLINE / MTEXT text
 │   ├── aci.ts            — AutoCAD Color Index (ACI) lookup table
 │   ├── encoding.ts       — DXF text decoding (UTF-8 / legacy code pages)
+│   ├── endpoint-index.ts — Nearest free line end search for chaining
 │   ├── layer-table.ts    — Minimal DXF LAYER table reader
 │   └── mtext.ts          — MTEXT / TEXT content decoding
 ├── dwg/

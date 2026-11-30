@@ -91,6 +91,7 @@ src/
     exporter.ts     — Polygon[] → DXF LWPOLYLINE & MTEXT text
     aci.ts          — AutoCAD Color Index (ACI) lookup table
     encoding.ts     — DXF text decoding (UTF-8 / legacy code pages)
+    endpoint-index.ts — Nearest free line end search for chaining
     layer-table.ts  — Minimal DXF LAYER table reader
     mtext.ts        — MTEXT / TEXT content decoding
   dwg/

@@ -67,13 +67,13 @@ test('dimension tool refuses to create items while the DIMENSIONS layer is hidde
   await page.keyboard.press('Escape');
   await page.keyboard.press('d');
   await page.mouse.click(box.x + 200, box.y + 400);
-  await expect(page.locator('#footer-w')).toContainText('DIMENSIONS layer is hidden');
+  await expect(page.locator('#footer-notice')).toContainText('DIMENSIONS layer is hidden');
   expect(await dimCount()).toBe(1);
 
   // Lock (and show) it; the message changes to "locked".
   await row.locator('.lyr-vis').click();
   await row.locator('.lyr-lock').click();
   await page.mouse.click(box.x + 220, box.y + 420);
-  await expect(page.locator('#footer-w')).toContainText('DIMENSIONS layer is locked');
+  await expect(page.locator('#footer-notice')).toContainText('DIMENSIONS layer is locked');
   expect(await dimCount()).toBe(1);
 });

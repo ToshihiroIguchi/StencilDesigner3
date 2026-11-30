@@ -1,5 +1,6 @@
 import type { Polygon, Ring, Layer, Vertex, Annotation, Point } from '../types';
 import { dedupePoints } from '../core/reference';
+import { EndpointIndex } from './endpoint-index';
 import { decodeMtext, decodePercentCodes, decodeUnicodeEscapes, estimateTextExtentUm, topLeftOffset } from './mtext';
 import { newId } from '../types';
 import { normalizeAllWithStats, bbox, pointInRing, hasSelfIntersection } from '../normalize';
@@ -37,7 +38,7 @@ export interface ImportResult {
   ignoredCounts: Record<string, number>;
   unitName?: string;
   scale?: number;
-  /** Free text annotations recovered from MTEXT / TEXT entities (optional, DXF only). */
+  /** Free text annotations recovered from text entities. */
   annotations?: Annotation[];
   /** Geometry before line chaining, kept so it can be rebuilt with another gap tolerance. */
   source?: ImportSource;
@@ -156,6 +157,8 @@ export function dxfInsertMatrix(
 export interface PlacedDxfEntity {
   entity: any;
   matrix: Mat;
+  /** Part of a dimension: shown, but never made into a shape. */
+  referenceOnly?: boolean;
 }
 
 /**
@@ -165,23 +168,45 @@ export interface PlacedDxfEntity {
  */
 export function flattenDxfEntities(
   entities: any[],
-  blockMap: Record<string, { position?: { x: number; y: number }; entities?: any[] }>
+  blockMap: Record<string, { position?: { x: number; y: number }; entities?: any[] }>,
+  skipped: Record<string, number> = {},
 ): PlacedDxfEntity[] {
   const out: PlacedDxfEntity[] = [];
   const skipPaperSpace = entities.some((e) => !e.inPaperSpace);
 
-  function recurse(ents: any[], matrix: Mat, visited: Set<string>, depth: number, parentLayer?: string): void {
-    if (depth > 16) return;
+  const skip = (reason: string) => { skipped[reason] = (skipped[reason] ?? 0) + 1; };
+  const findBlock = (name: unknown) => (typeof name === 'string'
+    ? blockMap[name] ?? blockMap[name.toUpperCase()] ?? blockMap[name.toLowerCase()]
+    : undefined);
+
+  function recurse(
+    ents: any[], matrix: Mat, visited: Set<string>, depth: number,
+    parentLayer?: string, referenceOnly = false,
+  ): void {
+    if (depth > 16) {
+      skip('NESTED_TOO_DEEP');
+      return;
+    }
     for (const ent of ents) {
       if (skipPaperSpace && ent.inPaperSpace) continue;
       const effectiveLayer = (ent.layer === '0' || !ent.layer) && parentLayer ? parentLayer : (ent.layer ?? '0');
       const resolvedEnt = ent.layer !== effectiveLayer ? { ...ent, layer: effectiveLayer } : ent;
 
-      if (ent.type === 'INSERT') {
+      if (ent.type === 'DIMENSION') {
+        const block = findBlock(ent.block);
+        if (block) recurse(block.entities ?? [], matrix, visited, depth + 1, effectiveLayer, true);
+        else skip('MISSING_BLOCK');
+      } else if (ent.type === 'INSERT') {
         const blockName = ent.name;
-        const block = blockMap[blockName] ?? (typeof blockName === 'string' ? (blockMap[blockName.toUpperCase()] ?? blockMap[blockName.toLowerCase()]) : undefined);
-        if (!block) continue;
-        if (visited.has(blockName)) continue;
+        const block = findBlock(blockName);
+        if (!block) {
+          skip('MISSING_BLOCK');
+          continue;
+        }
+        if (visited.has(blockName)) {
+          skip('NESTED_TOO_DEEP');
+          continue;
+        }
         const cols = Math.max(1, ent.columnCount ?? 1);
         const rows = Math.max(1, ent.rowCount ?? 1);
         const colSp = ent.columnSpacing ?? 0;
@@ -202,11 +227,11 @@ export function flattenDxfEntities(
             const dy = lx * sin + ly * cos;
             const offset: Mat = { a: 1, b: 0, c: 0, d: 1, e: dx, f: dy };
             const cellM = multiply(offset, baseM);
-            recurse(block.entities ?? [], multiply(matrix, cellM), nextVisited, depth + 1, insLayer);
+            recurse(block.entities ?? [], multiply(matrix, cellM), nextVisited, depth + 1, insLayer, referenceOnly);
           }
         }
       } else {
-        out.push({ entity: resolvedEnt, matrix });
+        out.push({ entity: resolvedEnt, matrix, referenceOnly });
       }
     }
   }
@@ -240,8 +265,8 @@ export function repairSelfIntersectingRing(ring: Ring): Ring[] {
 }
 
 /**
- * Chains open segments into closed rings using a spatial endpoint hash
- * (average O(n)). Each step joins the nearest free endpoint within the gap
+ * Chains open segments into closed rings using a spatial endpoint index
+ * (about O(n log n)). Each step joins the nearest free endpoint within the gap
  * tolerance; gaps wider than the default are bridged with a straight edge so
  * that no drawn vertex is lost. Also returns the chains that could not be closed.
  */
@@ -252,69 +277,35 @@ function chainSegments(
   if (segments.length === 0) return { rings: [], openChains: [] };
 
   const tolerance = Math.max(DEFAULT_GAP_TOLERANCE_UM, gapToleranceUm);
-  const CELL = tolerance; // neighbours are always within one grid cell
-
-  // Map from grid-key to list of {segIdx, whichEnd: 0=a, 1=b}
-  const endMap = new Map<string, Array<{ idx: number; end: 0 | 1 }>>();
-
-  function cellKey(x: number, y: number): string {
-    return `${Math.round(x / CELL)},${Math.round(y / CELL)}`;
-  }
-
-  function register(idx: number, end: 0 | 1, x: number, y: number): void {
-    const key = cellKey(x, y);
-    if (!endMap.has(key)) endMap.set(key, []);
-    endMap.get(key)!.push({ idx, end });
-  }
-
-  function unregister(idx: number, end: 0 | 1, x: number, y: number): void {
-    const key = cellKey(x, y);
-    const list = endMap.get(key);
-    if (!list) return;
-    const pos = list.findIndex((e) => e.idx === idx && e.end === end);
-    if (pos >= 0) list.splice(pos, 1);
-  }
+  // An end is numbered 2 * segment index + end (0: first point, 1: second point).
+  // Among equally near ends, the index prefers the earlier one in this order: by
+  // tolerance-sized cell (x, then y), then by number.
+  const points = segments.flatMap(([a, b]) => [a, b]);
+  const cellX = points.map((p) => Math.round(p.x / tolerance));
+  const cellY = points.map((p) => Math.round(p.y / tolerance));
+  const byPreference = points.map((_, i) => i)
+    .sort((i, j) => cellX[i] - cellX[j] || cellY[i] - cellY[j] || i - j);
+  const rank = new Int32Array(points.length);
+  byPreference.forEach((end, i) => { rank[end] = i; });
+  const ends = new EndpointIndex(byPreference.map((end) => points[end]));
 
   function findNearest(p: Vertex): { idx: number; end: 0 | 1; distance: number } | null {
-    const cx = Math.round(p.x / CELL);
-    const cy = Math.round(p.y / CELL);
-    let best: { idx: number; end: 0 | 1; distance: number } | null = null;
-    for (let dx = -1; dx <= 1; dx++) {
-      for (let dy = -1; dy <= 1; dy++) {
-        const list = endMap.get(`${cx + dx},${cy + dy}`);
-        if (!list) continue;
-        for (const entry of list) {
-          // Ends within the default tolerance all count as touching.
-          const raw = dist(p, segments[entry.idx][entry.end]);
-          const distance = raw <= DEFAULT_GAP_TOLERANCE_UM ? 0 : raw;
-          if (distance <= tolerance && (!best || distance < best.distance)) {
-            best = { ...entry, distance };
-            // Nothing can beat a touching end, so stop scanning crowded cells.
-            if (distance === 0) return best;
-          }
-        }
-      }
-    }
-    return best;
-  }
-
-  // Build initial endpoint map
-  for (let i = 0; i < segments.length; i++) {
-    const [a, b] = segments[i];
-    register(i, 0, a.x, a.y);
-    register(i, 1, b.x, b.y);
+    // Ends within the default tolerance all count as touching.
+    const found = ends.nearest(p, tolerance, DEFAULT_GAP_TOLERANCE_UM);
+    if (!found) return null;
+    const end = byPreference[found.id];
+    return { idx: end >> 1, end: (end & 1) as 0 | 1, distance: found.distance };
   }
 
   const used = new Array(segments.length).fill(false);
   const rings: Ring[] = [];
   const openChains: Vertex[][] = [];
 
-  /** Marks a segment as used and removes its endpoints from the map. */
+  /** Marks a segment as used and removes its endpoints from the index. */
   function take(idx: number): void {
-    const [a, b] = segments[idx];
     used[idx] = true;
-    unregister(idx, 0, a.x, a.y);
-    unregister(idx, 1, b.x, b.y);
+    ends.remove(rank[2 * idx]);
+    ends.remove(rank[2 * idx + 1]);
   }
 
   for (let start = 0; start < segments.length; start++) {
@@ -484,6 +475,9 @@ export interface BuildImportOptions {
   unitName?: string;
   scale?: number;
   gapToleranceUm?: number;
+  /** Geometry that is only ever a reference line, such as hatch boundaries and dimensions. */
+  referencePaths?: OpenPath[];
+  annotations?: Annotation[];
 }
 
 export interface NormalizedImport {
@@ -519,6 +513,77 @@ export function normalizeKeepingOutlines(
     if (rings.map((ring) => addOutline(ring, layer)).includes(true)) degenerateAsPaths++;
   }
   return { polygons: normalized, paths, degenerateCount: items.length, degenerateAsPaths };
+}
+
+/** Horizontal (0 left, 1 center, 2 right) and vertical (0 top, 1 middle, 2 bottom, 3 baseline). */
+export interface TextAlignment {
+  h: 0 | 1 | 2;
+  v: 0 | 1 | 2 | 3;
+}
+
+/** Alignment of an MTEXT attachment point (1 top left ... 9 bottom right). */
+export function mtextAlignment(attachmentPoint: unknown): TextAlignment {
+  const ap = Number(attachmentPoint) || 1;
+  if (ap < 1 || ap > 9) return { h: 0, v: 0 };
+  return { h: ((ap - 1) % 3) as 0 | 1 | 2, v: Math.floor((ap - 1) / 3) as 0 | 1 | 2 };
+}
+
+/** Alignment of TEXT group codes 72 (horizontal) and 73 (vertical). */
+export function textAlignment(halign: unknown, valign: unknown): TextAlignment {
+  const h = Number(halign) || 0;
+  const v = Number(valign) || 0;
+  return { h: h === 1 || h === 4 ? 1 : h === 2 ? 2 : 0, v: v === 3 ? 0 : v === 2 ? 1 : v === 1 ? 2 : 3 };
+}
+
+/** Annotation for a text anchored at (x, y) of the drawing space transformed by matrix. */
+export function createTextAnnotation(
+  text: string, matrix: Mat, x: number, y: number, height: number,
+  align: TextAlignment, layer: string, scale: number,
+): Annotation {
+  const p = apply(matrix, x, y);
+  const heightUm = Math.max(1, Math.round(height * Math.hypot(matrix.c, matrix.d) * scale));
+  const ext = estimateTextExtentUm(text, heightUm);
+  const off = topLeftOffset(ext.w, ext.h, align.h, align.v, heightUm);
+  return {
+    id: newId(),
+    text,
+    origin: { x: Math.round(p.x * scale) + off.dx, y: Math.round(-p.y * scale) + off.dy },
+    heightUm,
+    layer,
+  };
+}
+
+/** Joins consecutive segments that share an end point into polylines. */
+export function segmentsToPaths(segments: Array<{ seg: [Vertex, Vertex]; layer: string }>): OpenPath[] {
+  const paths: OpenPath[] = [];
+  for (const { seg: [a, b], layer } of segments) {
+    const last = paths[paths.length - 1];
+    const end = last?.points[last.points.length - 1];
+    if (last && last.layer === layer && end.x === a.x && end.y === a.y) last.points.push(b);
+    else paths.push({ layer, points: [a, b] });
+  }
+  return paths;
+}
+
+/**
+ * Moves the geometry added since the given lengths into reference paths, so that
+ * it is displayed without ever becoming a shape.
+ */
+export function moveToReferencePaths(
+  segments: Array<{ seg: [Vertex, Vertex]; layer: string }>, segmentStart: number,
+  closedRings: Array<{ ring: Ring; layer: string }>, ringStart: number,
+  referencePaths: OpenPath[],
+): void {
+  referencePaths.push(...segmentsToPaths(segments.splice(segmentStart)));
+  for (const { ring, layer } of closedRings.splice(ringStart)) {
+    if (ring.length > 0) referencePaths.push({ layer, points: [...ring, ring[0]] });
+  }
+}
+
+/** Outline of a SOLID or TRACE, whose third and fourth corners are stored crosswise. */
+export function solidOutline<T>(corners: T[]): T[] {
+  const [a, b, c, d = c] = corners;
+  return [a, b, d, c, a];
 }
 
 /**
@@ -601,7 +666,12 @@ export function buildImportResult(
     };
   });
 
-  const usedLayerNames = new Set([...closedRings, ...segments].map((g) => g.layer));
+  const referencePaths = (options.referencePaths ?? [])
+    .map((p) => ({ layer: p.layer, points: dedupePoints(p.points) }))
+    .filter((p) => p.points.length >= 2);
+  const usedLayerNames = new Set(
+    [...closedRings, ...segments, ...referencePaths, ...(options.annotations ?? [])].map((g) => g.layer),
+  );
   for (const name of usedLayerNames) {
     if (!importedLayers.some((l) => l.name === name)) {
       importedLayers.push({
@@ -614,10 +684,13 @@ export function buildImportResult(
 
   // Closed rings with fewer than 3 points never reach the shape builder.
   const outlines = normalizeKeepingOutlines(allPolygons, allRings.filter(({ ring }) => ring.length < 3));
-  openPaths.push(...outlines.paths);
+  openPaths.push(...outlines.paths, ...referencePaths);
   const ignoredCounts: Record<string, number> = {};
   if (outlines.degenerateCount > 0) {
     ignoredCounts['DROPPED_DEGENERATE'] = outlines.degenerateCount;
+  }
+  if (referencePaths.length > 0) {
+    ignoredCounts['REFERENCE_ONLY'] = referencePaths.length;
   }
   if (totalOpenChains > 0 && !options.strokeOpenPaths) {
     ignoredCounts['OPEN_PATHS'] = totalOpenChains;
@@ -631,6 +704,7 @@ export function buildImportResult(
     degenerateAsPaths: options.strokeOpenPaths ? 0 : outlines.degenerateAsPaths,
     unitName: options.unitName ?? 'mm',
     scale: options.scale ?? 1000,
+    annotations: options.annotations?.length ? options.annotations : undefined,
     source: segments.length > 0 ? { segments, closedRings, rawLayers, options } : undefined,
   };
 }
@@ -644,6 +718,7 @@ export function rechainImport(result: ImportResult, gapToleranceUm: number): Imp
   const skipped = { ...result.ignoredCounts };
   delete skipped['DROPPED_DEGENERATE'];
   delete skipped['OPEN_PATHS'];
+  delete skipped['REFERENCE_ONLY'];
   return {
     ...result,
     polygons: rebuilt.polygons,
@@ -673,15 +748,18 @@ export async function importDxf(dxfText: string, options: BuildImportOptions = {
 
   const blockMap: Record<string, any> = dxf?.blocks ?? {};
   const rawEntities: DxfEntity[] = dxf?.entities ?? [];
-  const placed = flattenDxfEntities(rawEntities, blockMap);
+  const ignoredCounts: Record<string, number> = {};
+  const placed = flattenDxfEntities(rawEntities, blockMap, ignoredCounts);
 
   const segments: Array<{ seg: [Vertex, Vertex]; layer: string }> = [];
   const closedRings: Array<{ ring: Ring; layer: string }> = [];
-  const ignoredCounts: Record<string, number> = {};
   const annotations: Annotation[] = [];
+  const referencePaths: OpenPath[] = [];
 
-  for (const { entity: ent, matrix } of placed) {
+  for (const { entity: ent, matrix, referenceOnly } of placed) {
     const lyrName = decodeUnicodeEscapes(ent.layer ?? '0');
+    const segmentStart = segments.length;
+    const ringStart = closedRings.length;
     try {
       switch (ent.type) {
       case 'LINE': {
@@ -785,21 +863,12 @@ export async function importDxf(dxfText: string, options: BuildImportOptions = {
           break;
         }
         let posSrc = ent.type === 'MTEXT' ? ent.position : ent.startPoint;
-        // Resolve the anchor alignment (horizontal 0 left / 1 center / 2 right, vertical 0 top / 1 mid / 2 bottom)
-        let hAlign: 0 | 1 | 2 = 0;
-        let vAlign: 0 | 1 | 2 | 3 = 0;
-        if (ent.type === 'MTEXT') {
-          const ap = Number(ent.attachmentPoint) || 1;
-          if (ap >= 1 && ap <= 9) {
-            hAlign = ((ap - 1) % 3) as 0 | 1 | 2;
-            vAlign = Math.floor((ap - 1) / 3) as 0 | 1 | 2;
-          }
-        } else {
-          const h72 = Number(ent.halign) || 0;
-          const v73 = Number(ent.valign) || 0;
-          if ((h72 !== 0 || v73 !== 0) && ent.endPoint) posSrc = ent.endPoint;
-          hAlign = h72 === 1 || h72 === 4 ? 1 : h72 === 2 ? 2 : 0;
-          vAlign = v73 === 3 ? 0 : v73 === 2 ? 1 : v73 === 1 ? 2 : 3; // 0 baseline, 1 bottom, 2 middle, 3 top
+        const align = ent.type === 'MTEXT'
+          ? mtextAlignment(ent.attachmentPoint)
+          : textAlignment(ent.halign, ent.valign);
+        // An aligned TEXT is anchored at its second point.
+        if (ent.type === 'TEXT' && (Number(ent.halign) || Number(ent.valign)) && ent.endPoint) {
+          posSrc = ent.endPoint;
         }
         if (ent.rotation) console.warn('DXF text rotation is ignored on import:', ent.rotation);
         const rawText: string | undefined = ent.text;
@@ -810,25 +879,29 @@ export async function importDxf(dxfText: string, options: BuildImportOptions = {
         const text = ent.type === 'MTEXT' ? decodeMtext(rawText) : decodePercentCodes(rawText);
         if (text.trim() === '') break;
         const hMm: number = (ent.type === 'MTEXT' ? ent.height : ent.textHeight) ?? 0;
-        const p = apply(matrix, posSrc.x, posSrc.y);
-        const heightUm = Math.max(1, Math.round(hMm * scale));
-        const ext = estimateTextExtentUm(text, heightUm);
-        const off = topLeftOffset(ext.w, ext.h, hAlign, vAlign, heightUm);
-        annotations.push({
-          id: newId(),
-          text,
-          origin: { x: Math.round(p.x * scale) + off.dx, y: Math.round(-p.y * scale) + off.dy },
-          heightUm,
-          layer: lyrName,
-        });
+        annotations.push(createTextAnnotation(text, matrix, posSrc.x, posSrc.y, hMm, align, lyrName, scale));
+        break;
+      }
+
+      case 'SOLID': {
+        const corners: Pt[] = (ent.points ?? []).filter(Boolean);
+        if (corners.length < 3) {
+          ignoredCounts[ent.type] = (ignoredCounts[ent.type] ?? 0) + 1;
+          break;
+        }
+        referencePaths.push({ layer: lyrName, points: toScreenVertices(matrix, solidOutline(corners), scale) });
         break;
       }
 
       default: {
-        ignoredCounts[ent.type] = (ignoredCounts[ent.type] ?? 0) + 1;
+        // Definition points of a dimension are not drawn.
+        if (!(referenceOnly && ent.type === 'POINT')) {
+          ignoredCounts[ent.type] = (ignoredCounts[ent.type] ?? 0) + 1;
+        }
         break;
       }
     }
+    if (referenceOnly) moveToReferencePaths(segments, segmentStart, closedRings, ringStart, referencePaths);
   } catch (e) {
     console.warn(`Error converting DXF entity ${ent.type}:`, e);
     ignoredCounts[ent.type] = (ignoredCounts[ent.type] ?? 0) + 1;
@@ -852,8 +925,8 @@ export async function importDxf(dxfText: string, options: BuildImportOptions = {
     }));
   }
 
-  const result = buildImportResult(segments, closedRings, rawLayers, { ...options, unitName, scale });
-  const merged: ImportResult = { ...result, ignoredCounts: { ...result.ignoredCounts, ...ignoredCounts } };
-  if (annotations.length > 0) merged.annotations = annotations;
-  return merged;
+  const result = buildImportResult(segments, closedRings, rawLayers, {
+    ...options, unitName, scale, referencePaths, annotations,
+  });
+  return { ...result, ignoredCounts: { ...result.ignoredCounts, ...ignoredCounts } };
 }

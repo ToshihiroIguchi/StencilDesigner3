@@ -11,7 +11,25 @@
 
 import type { Ring, Vertex } from '../types';
 import { vertex } from '../core/vertex';
-import { buildImportResult, resolveUnitScale, type ImportResult, type BuildImportOptions } from '../dxf/importer';
+import {
+  buildImportResult,
+  resolveUnitScale,
+  type ImportResult,
+  type BuildImportOptions,
+  createTextAnnotation,
+  mtextAlignment,
+  textAlignment,
+  moveToReferencePaths,
+  solidOutline,
+  type OpenPath,
+  type TextAlignment,
+} from '../dxf/importer';
+import { decodeMtext, decodePercentCodes, decodeUnicodeEscapes } from '../dxf/mtext';
+import type {
+  DwgTextEntity, DwgTextBase, DwgAttribEntity, DwgMTextEntity, DwgSolidEntity, DwgLeaderEntity,
+  DwgHatchEntity, DwgLineEdge, DwgArcEdge, DwgEllipseEdge, DwgSplineEdge,
+} from '@mlightcad/libredwg-web';
+import type { Annotation } from '../types';
 import { getLibreDwg } from './libredwg';
 import { lineweightFromDwgIndex } from '../core/lineweight';
 import { rgbIntToHex } from '../dxf/aci';
@@ -81,6 +99,49 @@ function pushSegments(
   }
 }
 
+/** Edge type codes of a hatch boundary. */
+const HATCH_EDGE = { line: 1, arc: 2, ellipse: 3, spline: 4 } as const;
+
+/** Boundary paths of a hatch as point lists in its object coordinates (mm). */
+export function hatchOutlines(hatch: DwgHatchEntity): Pt[][] {
+  const outlines: Pt[][] = [];
+  for (const path of hatch.boundaryPaths ?? []) {
+    if ('vertices' in path) {
+      const pts = expandVertsMm(path.vertices ?? [], !!path.isClosed);
+      if (pts.length >= 2) outlines.push(path.isClosed ? [...pts, pts[0]] : pts);
+      continue;
+    }
+    for (const edge of path.edges ?? []) {
+      // Clockwise arcs and ellipses store their angles mirrored.
+      if (edge.type === HATCH_EDGE.line) {
+        const e = edge as DwgLineEdge;
+        outlines.push([e.start, e.end]);
+      } else if (edge.type === HATCH_EDGE.arc) {
+        const e = edge as DwgArcEdge;
+        const [from, to] = e.isCCW ? [e.startAngle, e.endAngle] : [-e.endAngle, -e.startAngle];
+        outlines.push(arcPointsMm(e.center.x, e.center.y, e.radius, from * RAD2DEG, to * RAD2DEG, true));
+      } else if (edge.type === HATCH_EDGE.ellipse) {
+        const e = edge as DwgEllipseEdge;
+        const [from, to] = e.isCCW ? [e.startAngle, e.endAngle] : [-e.endAngle, -e.startAngle];
+        outlines.push(ellipsePointsMm(
+          e.center.x, e.center.y, e.end.x, e.end.y, e.lengthOfMinorAxis,
+          from, to > from ? to : to + 2 * Math.PI,
+        ));
+      } else if (edge.type === HATCH_EDGE.spline) {
+        const e = edge as DwgSplineEdge;
+        const weights = e.controlPoints?.map((p) => p.weight ?? 1);
+        const pts = e.knots?.length === (e.controlPoints?.length ?? 0) + e.degree + 1
+          ? bsplinePointsMm(e.degree, e.controlPoints, e.knots, weights, false)
+          : null;
+        const fallback = e.controlPoints ?? [];
+        if (pts) outlines.push(pts);
+        else if (fallback.length >= 2) outlines.push(fallback);
+      }
+    }
+  }
+  return outlines;
+}
+
 /**
  * Pure function (WASM-independent) that converts a parsed DwgDatabase into an
  * ImportResult. Called by importDwg, and usable directly in tests by passing a DB.
@@ -99,10 +160,37 @@ export function convertDwgDatabase(db: DwgDatabase, options: BuildImportOptions 
   const unitName = options.unitName ?? resolved.unitName;
 
   const blockMap = buildBlockMap(db.tables?.BLOCK_RECORD?.entries ?? []);
-  const placed = flattenEntities(db.entities ?? [], blockMap);
+  const placed = flattenEntities(db.entities ?? [], blockMap, ignoredCounts);
+  const annotations: Annotation[] = [];
+  const referencePaths: OpenPath[] = [];
+  const ignore = (type: string) => { ignoredCounts[type] = (ignoredCounts[type] ?? 0) + 1; };
+  /** Converts and records a text entity; (x, y) is its anchor in drawing space. */
+  const addText = (
+    type: string, matrix: Mat, text: string, at: { x: number; y: number } | undefined,
+    height: number, align: TextAlignment, layer: string, extrusion?: { z?: number },
+  ) => {
+    if (!at || !text) return ignore(type);
+    if (text.trim() === '') return;
+    const x = isOcsMirrored(extrusion) ? -at.x : at.x;
+    annotations.push(createTextAnnotation(text, matrix, x, at.y, height, align, layer, scale));
+  };
+  /** TEXT and ATTRIB share this layout. */
+  const addSingleLineText = (type: string, matrix: Mat, t: DwgTextBase, layer: string) => {
+    const aligned = !!(t.halign || t.valign);
+    addText(
+      type, matrix, decodePercentCodes(decodeUnicodeEscapes(t.text ?? '')),
+      aligned ? t.endPoint : t.startPoint, t.textHeight ?? 0,
+      textAlignment(t.halign, t.valign), layer, t.extrusionDirection,
+    );
+  };
+  const addOutline = (matrix: Mat, pts: Pt[], layer: string) => {
+    referencePaths.push({ layer, points: toVertices(matrix, pts, scale) });
+  };
 
-  for (const { entity, matrix } of placed) {
+  for (const { entity, matrix, referenceOnly } of placed) {
     const layer = entity.layer ?? '0';
+    const segmentStart = segments.length;
+    const ringStart = closedRings.length;
     try {
       switch (entity.type) {
         case 'LINE': {
@@ -222,11 +310,55 @@ export function convertDwgDatabase(db: DwgDatabase, options: BuildImportOptions 
           }
           break;
         }
+        case 'TEXT': {
+          addSingleLineText(entity.type, matrix, entity as DwgTextEntity, layer);
+          break;
+        }
+        case 'ATTRIB': {
+          const e = entity as DwgAttribEntity;
+          // Bit 1 of the flags hides an attribute.
+          if (!(e.flags & 1)) addSingleLineText(entity.type, matrix, e.text, layer);
+          break;
+        }
+        case 'MTEXT': {
+          const e = entity as DwgMTextEntity;
+          addText(
+            entity.type, matrix, decodeMtext(e.text ?? ''), e.insertionPoint, e.textHeight ?? 0,
+            mtextAlignment(e.attachmentPoint), layer,
+          );
+          break;
+        }
+        case 'SOLID':
+        case 'TRACE': {
+          const e = entity as DwgSolidEntity;
+          const mirrored = isOcsMirrored(e.extrusionDirection);
+          const corners = [e.corner1, e.corner2, e.corner3, e.corner4 ?? e.corner3]
+            .map((p) => ({ x: mirrored ? -p.x : p.x, y: p.y }));
+          addOutline(matrix, solidOutline(corners), layer);
+          break;
+        }
+        case 'LEADER': {
+          const e = entity as DwgLeaderEntity;
+          addOutline(matrix, e.vertices ?? [], layer);
+          break;
+        }
+        case 'HATCH': {
+          const e = entity as DwgHatchEntity;
+          const mirrored = isOcsMirrored(e.extrusionDirection);
+          const outlines = hatchOutlines(e);
+          if (outlines.length === 0) ignore(entity.type);
+          for (const pts of outlines) {
+            addOutline(matrix, mirrored ? pts.map((p) => ({ x: -p.x, y: p.y })) : pts, layer);
+          }
+          break;
+        }
         default: {
-          ignoredCounts[entity.type] = (ignoredCounts[entity.type] ?? 0) + 1;
+          // Definition points of a dimension are not drawn.
+          if (!(referenceOnly && entity.type === 'POINT')) ignore(entity.type);
           break;
         }
       }
+      if (referenceOnly) moveToReferencePaths(segments, segmentStart, closedRings, ringStart, referencePaths);
     } catch {
       ignoredCounts['_error'] = (ignoredCounts['_error'] ?? 0) + 1;
     }
@@ -245,7 +377,9 @@ export function convertDwgDatabase(db: DwgDatabase, options: BuildImportOptions 
     plot: l.plotFlag !== 0,
   }));
 
-  const result = buildImportResult(segments, closedRings, rawLayers, { ...options, unitName, scale });
+  const result = buildImportResult(segments, closedRings, rawLayers, {
+    ...options, unitName, scale, referencePaths, annotations,
+  });
   return { ...result, ignoredCounts: { ...result.ignoredCounts, ...ignoredCounts } };
 }
 
