@@ -4,6 +4,7 @@ import type { SnapResult, SelectionSnapResult } from '../core/snap';
 import { selectedIds } from '../core/transform';
 import { UnitConverter } from '../core/format';
 import { resolveDimension } from '../core/dimension-resolve';
+import { polygonBbox } from '../core/geometry';
 
 function linetypeToDash(lt: string): number[] {
   switch (lt) {
@@ -48,6 +49,7 @@ const COLORS = {
 };
 
 const RULER_SIZE = 24; // pixels
+const CULL_MARGIN_PX = 10; // covers stroke widths and vertex handles
 
 export interface DraftShape {
   type: 'rect' | 'circle' | 'fillet-preview' | 'polygon' | 'line';
@@ -155,6 +157,7 @@ export class CanvasRenderer {
     for (const shape of state.shapes) {
       const layer = layerMap.get(shape.layer);
       if (layer && !layer.visible) continue;
+      if (!this.isOnScreen(shape, vt)) continue;
       this.drawPolygon(shape, selIds.has(shape.id), vt, showAllVertices, filletStatuses, drcErrorIds.has(shape.id), layer);
     }
 
@@ -445,6 +448,14 @@ export class CanvasRenderer {
     ctx.stroke();
   }
 
+  private isOnScreen(poly: Polygon, vt: ViewTransform): boolean {
+    const bb = polygonBbox(poly);
+    const min = worldToCanvas(bb.minX, bb.minY, vt);
+    const max = worldToCanvas(bb.maxX, bb.maxY, vt);
+    return max.x >= -CULL_MARGIN_PX && min.x <= this.width + CULL_MARGIN_PX
+      && max.y >= -CULL_MARGIN_PX && min.y <= this.height + CULL_MARGIN_PX;
+  }
+
   private drawPolygon(
     poly: Polygon,
     selected: boolean,
@@ -473,11 +484,7 @@ export class CanvasRenderer {
     for (const hole of poly.holes) {
       this.tracePath(hole, vt);
     }
-    ctx.save();
-    ctx.clip('evenodd');
-    ctx.fillStyle = fillColor;
-    ctx.fillRect(0, 0, this.width, this.height);
-    ctx.restore();
+    ctx.fill('evenodd');
 
     // Stroke outline
     ctx.beginPath();

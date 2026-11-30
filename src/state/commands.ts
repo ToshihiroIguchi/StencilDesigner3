@@ -1,6 +1,6 @@
 import type { AppState, Command, Selection, Polygon, Ring, Layer, Dimension, DimensionAnchor, Point, Annotation } from '../types';
 import { DIMENSIONS_LAYER } from '../types';
-import { addShape, moveShapes, deleteShapes, arrayCopyShapes } from '../core/transform';
+import { addShapes, moveShapes, deleteShapes, arrayCopyShapes } from '../core/transform';
 import { union, difference } from '../core/boolean';
 import { normalize, normalizeAll } from '../normalize';
 import { resolveAnchor, resolveEdge, resolveDimension } from '../core/dimension-resolve';
@@ -76,7 +76,7 @@ export class AddShapeCommand implements Command {
     this.polygon = polygon;
   }
   do(state: AppState): AppState {
-    return { ...state, shapes: addShape(state.shapes, this.polygon), selection: [] };
+    return { ...state, shapes: addShapes(state.shapes, [this.polygon]), selection: [] };
   }
   undo(state: AppState): AppState {
     return { ...state, shapes: state.shapes.filter((s) => s.id !== this.polygon.id), selection: [] };
@@ -91,8 +91,7 @@ export class AddShapesCommand implements Command {
     this.addedIds = polygons.map(p => p.id);
   }
   do(state: AppState): AppState {
-    let shapes = state.shapes;
-    for (const p of this.polygons) shapes = addShape(shapes, p);
+    const shapes = addShapes(state.shapes, this.polygons);
     return { ...state, shapes, selection: [] };
   }
   undo(state: AppState): AppState {
@@ -122,10 +121,7 @@ export class ImportBatchCommand implements Command {
     const existingLayerNames = new Set(state.layers.map((l) => l.name));
     this.actuallyAddedLayers = this.newLayers.filter((l) => !existingLayerNames.has(l.name));
 
-    let shapes = state.shapes;
-    for (const p of this.polygons) {
-      shapes = addShape(shapes, p);
-    }
+    const shapes = addShapes(state.shapes, this.polygons);
 
     return {
       ...state,
@@ -347,8 +343,7 @@ export class PasteCommand implements Command {
     this.pastedIds = polygons.map((p) => p.id);
   }
   do(state: AppState): AppState {
-    let shapes = state.shapes;
-    for (const p of this.polygons) shapes = addShape(shapes, p);
+    const shapes = addShapes(state.shapes, this.polygons);
     const newSel: Selection[] = this.pastedIds.map((id) => ({
       type: 'polygon', shapeId: id, index: -1, holeIndex: -1,
     }));
