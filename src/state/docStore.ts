@@ -156,13 +156,18 @@ export async function migrateLegacyKey(): Promise<void> {
   await localforage.removeItem(LEGACY_KEY);
 }
 
-export function uniqueUntitledName(docs: DocMetadata[]): string {
+/** Returns baseName, or "baseName 2", "baseName 3", ... if it is already taken. */
+export function uniqueDocName(docs: DocMetadata[], baseName: string): string {
   const used = new Set(docs.map((d) => d.name));
-  if (!used.has('Untitled')) return 'Untitled';
+  if (!used.has(baseName)) return baseName;
   for (let i = 2; ; i++) {
-    const n = `Untitled ${i}`;
+    const n = `${baseName} ${i}`;
     if (!used.has(n)) return n;
   }
+}
+
+export function uniqueUntitledName(docs: DocMetadata[]): string {
+  return uniqueDocName(docs, 'Untitled');
 }
 
 export function startDocAutosave(

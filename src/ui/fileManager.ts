@@ -1,6 +1,6 @@
 import type { AppState } from '../types';
 import {
-  listDocs, loadDoc, saveDoc, createDoc, deleteDoc, renameDoc, getStorageEstimate,
+  listDocs, loadDoc, saveDoc, createDoc, deleteDoc, renameDoc, getStorageEstimate, uniqueDocName,
 } from '../state/docStore';
 import { showMessageModal } from './modals';
 
@@ -49,6 +49,9 @@ export async function showFileManager(deps: FileManagerDeps): Promise<void> {
   const modal = document.getElementById('file-manager-modal') as HTMLElement | null;
   if (!modal) return;
 
+  // Names come from storage, never from the DOM, which a browser translator may rewrite.
+  const docNames = new Map<string, string>();
+
   const renderList = async () => {
     const docs = await listDocs();
     docs.sort((a, b) => b.lastModified - a.lastModified);
@@ -60,6 +63,7 @@ export async function showFileManager(deps: FileManagerDeps): Promise<void> {
       return;
     }
     for (const doc of docs) {
+      docNames.set(doc.id, doc.name);
       const li = document.createElement('li');
       li.className = 'fm-doc-item' + (doc.id === deps.getCurrentDocId() ? ' fm-active' : '');
       const dt = new Date(doc.lastModified).toLocaleString();
@@ -67,7 +71,7 @@ export async function showFileManager(deps: FileManagerDeps): Promise<void> {
       li.innerHTML = `
         <div class="fm-doc-info fm-open-area" data-id="${doc.id}">
           <div class="fm-doc-name-row">
-            <span class="fm-doc-name">${escHtml(doc.name)}</span>
+            <span class="fm-doc-name" translate="no">${escHtml(doc.name)}</span>
             <button class="fm-icon-btn fm-rename-btn fm-rename" data-id="${doc.id}" title="Rename">
               <svg class="icon" viewBox="0 0 24 24"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
             </button>
@@ -115,7 +119,7 @@ export async function showFileManager(deps: FileManagerDeps): Promise<void> {
         const li = btn.closest('.fm-doc-item') as HTMLElement | null;
         const nameSpan = li?.querySelector('.fm-doc-name') as HTMLElement | null;
         if (!nameSpan || nameSpan.tagName === 'INPUT') return;
-        const currentName = nameSpan.textContent ?? '';
+        const currentName = docNames.get(id) ?? '';
         const input = document.createElement('input');
         input.type = 'text';
         input.className = 'fm-name-input';
@@ -188,15 +192,7 @@ export async function importStencilFile(
     validateStencilJson(raw);
     const docs = await listDocs();
     const baseName = file.name.replace(/\.(stencil|json)$/i, '');
-    const allNames = docs.map((d) => d.name);
-    const used = new Set(allNames);
-    let name = baseName;
-    if (used.has(name)) {
-      let i = 2;
-      while (used.has(`${baseName} ${i}`)) i++;
-      name = `${baseName} ${i}`;
-    }
-    const meta = await createDoc(name);
+    const meta = await createDoc(uniqueDocName(docs, baseName));
     try {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       await saveDoc(meta.id, raw as any);

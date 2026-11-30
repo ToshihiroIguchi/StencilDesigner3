@@ -108,6 +108,15 @@ export function updateFooter(state: AppState, deps: PanelDeps): void {
   }
 }
 
+const renderedHtml = new WeakMap<HTMLElement, string>();
+
+/** Compares against the last written markup, as a translator may have altered the live DOM. */
+function setHtml(el: HTMLElement, html: string): void {
+  if (renderedHtml.get(el) === html) return;
+  renderedHtml.set(el, html);
+  el.innerHTML = html;
+}
+
 export interface RightPanelDeps extends PanelDeps {
   renderLayerPanel(state: AppState): void;
 }
@@ -174,7 +183,7 @@ export function updateRightPanel(state: AppState, deps: RightPanelDeps): void {
   if (drcListEl) {
     const errors = deps.getDrcErrors();
     if (errors.length === 0) {
-      drcListEl.innerHTML = '<p class="muted">No errors</p>';
+      setHtml(drcListEl, '<p class="muted">No errors</p>');
       drcListEl.onclick = null;
     } else {
       const lines = errors.map((e, i) => {
@@ -184,7 +193,7 @@ export function updateRightPanel(state: AppState, deps: RightPanelDeps): void {
         return `<p class="${cls}"${locAttr}${cursor}>${e.message}</p>`;
       });
       if (errors.length >= 20) lines.push('<p class="muted">… (truncated at 20)</p>');
-      drcListEl.innerHTML = lines.join('');
+      setHtml(drcListEl, lines.join(''));
       drcListEl.onclick = (ev) => {
         const target = (ev.target as HTMLElement).closest('[data-idx]') as HTMLElement | null;
         if (!target) return;
@@ -213,12 +222,12 @@ export function updateRightPanel(state: AppState, deps: RightPanelDeps): void {
       const lines = ann.text.split('\n');
       const preview = lines[0].length > 24 ? lines[0].slice(0, 24) + '…' : lines[0];
       const layerColor = state.layers.find((l) => l.name === ann.layer)?.color ?? '#aabbdd';
-      infoEl.innerHTML = `<div class="shape-info">
+      setHtml(infoEl, `<div class="shape-info">
         <span style="color:${layerColor}">Note</span>
-        <span style="white-space:pre-wrap;word-break:break-all">${escHtml(preview)}</span>
-        <span style="color:var(--fg2)">Layer: ${escHtml(ann.layer)}</span>
+        <span translate="no" style="white-space:pre-wrap;word-break:break-all">${escHtml(preview)}</span>
+        <span style="color:var(--fg2)">Layer: <span translate="no">${escHtml(ann.layer)}</span></span>
       </div>
-      <p style="font-size:11px;color:var(--fg2);margin-top:4px">Del: delete · Dbl-click: edit</p>`;
+      <p style="font-size:11px;color:var(--fg2);margin-top:4px">Del: delete · Dbl-click: edit</p>`);
       if (propsEl) propsEl.style.display = 'none';
       return;
     }
@@ -243,15 +252,15 @@ export function updateRightPanel(state: AppState, deps: RightPanelDeps): void {
       }
       const frozenTag = frozen ? ' <span style="color:#7a7a8a">[frozen]</span>' : '';
       const title = dim.kind === 'centerline' ? 'Centerline' : 'Dimension';
-      infoEl.innerHTML = `<div class="shape-info"><span>${title}${frozenTag}</span><span>${label}</span><span style="color:var(--fg2)">Layer: ${escHtml(dim.layer)}</span></div>
-        <p style="font-size:11px;color:var(--fg2);margin-top:4px">Del to delete</p>`;
+      setHtml(infoEl, `<div class="shape-info"><span>${title}${frozenTag}</span><span>${label}</span><span style="color:var(--fg2)">Layer: <span translate="no">${escHtml(dim.layer)}</span></span></div>
+        <p style="font-size:11px;color:var(--fg2);margin-top:4px">Del to delete</p>`);
       if (propsEl) propsEl.style.display = 'none';
       return;
     }
   }
 
   if (sel.length === 0) {
-    infoEl.innerHTML = '<p class="muted">No selection</p>';
+    setHtml(infoEl, '<p class="muted">No selection</p>');
     if (propsEl) propsEl.style.display = 'none';
     return;
   }
@@ -265,11 +274,11 @@ export function updateRightPanel(state: AppState, deps: RightPanelDeps): void {
     const bb = polygonBbox(shapes[0]);
     const a = polygonArea(shapes[0]);
     const areaStr = unit === 'mm' ? (a / 1000000).toFixed(4) + ' mm²' : Math.round(a).toLocaleString() + ' µm²';
-    infoEl.innerHTML = `<div class="shape-info">
+    setHtml(infoEl, `<div class="shape-info">
       <span>W: ${f(bb.maxX - bb.minX)}</span>
       <span>H: ${f(bb.maxY - bb.minY)}</span>
       <span>Area: ${areaStr}</span>
-    </div>`;
+    </div>`);
   } else {
     let totalArea = 0;
     let combinedMinX = Infinity, combinedMinY = Infinity, combinedMaxX = -Infinity, combinedMaxY = -Infinity;
@@ -282,12 +291,12 @@ export function updateRightPanel(state: AppState, deps: RightPanelDeps): void {
       if (bb.maxY > combinedMaxY) combinedMaxY = bb.maxY;
     }
     const totalAreaStr = unit === 'mm' ? (totalArea / 1000000).toFixed(4) + ' mm²' : Math.round(totalArea).toLocaleString() + ' µm²';
-    infoEl.innerHTML = `<p><strong>${shapes.length} shapes</strong></p>
+    setHtml(infoEl, `<p><strong>${shapes.length} shapes</strong></p>
       <div class="shape-info">
         <span>W: ${f(combinedMaxX - combinedMinX)}</span>
         <span>H: ${f(combinedMaxY - combinedMinY)}</span>
         <span>Total area: ${totalAreaStr}</span>
-      </div>`;
+      </div>`);
   }
 
   // Show numeric inputs for single-shape selection
