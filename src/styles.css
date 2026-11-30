@@ -298,6 +298,7 @@ body.light #canvas-container {
 #footer .footer-item { display: flex; gap: 4px; align-items: center; }
 #footer .footer-key { color: var(--fg2); }
 #footer .footer-val { color: var(--fg); }
+#footer .footer-notice { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--accent); }
 
 .footer-zoom-btn {
   background: none;

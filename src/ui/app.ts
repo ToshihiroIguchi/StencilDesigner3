@@ -76,6 +76,9 @@ function computeNiceGridSize(zoom: number): number {
   return Math.max(1, Math.round(10 * base));
 }
 
+/** How long a footer notification stays visible. */
+const NOTICE_MS = 6000;
+
 export class App {
   private history: History;
   private renderer: CanvasRenderer;
@@ -1131,7 +1134,7 @@ export class App {
     // Replaced whenever the gap tolerance changes.
     let result = parsed;
     // Open paths may still become shapes with a wider gap tolerance.
-    if (result.polygons.length === 0 && !result.openPaths?.length) {
+    if (result.polygons.length === 0 && !result.openPaths?.length && !result.annotations?.length) {
       const ignored = Object.entries(result.ignoredCounts)
         .map(([k, n]) => `${k}: ${n}`)
         .join('\n');
@@ -1288,6 +1291,9 @@ export class App {
     const formatIgnoredType = (type: string) => {
       if (type === 'DROPPED_DEGENERATE') return 'degenerate shapes';
       if (type === 'OPEN_PATHS') return 'open line/arc paths';
+      if (type === 'REFERENCE_ONLY') return 'outlines of hatches, solids, dimensions and leaders';
+      if (type === 'MISSING_BLOCK') return 'references to missing blocks';
+      if (type === 'NESTED_TOO_DEEP') return 'blocks nested too deeply or recursively';
       return type;
     };
 
@@ -1305,7 +1311,7 @@ export class App {
       const ignored = Object.entries(result.ignoredCounts)
         .map(([type, count]): [string, number] => {
           if (!refsInput.checked) return [type, count];
-          if (type === 'OPEN_PATHS') return [type, 0];
+          if (type === 'OPEN_PATHS' || type === 'REFERENCE_ONLY') return [type, 0];
           if (type === 'DROPPED_DEGENERATE') return [type, count - (result.degenerateAsPaths ?? 0)];
           return [type, count];
         })
@@ -1844,17 +1850,16 @@ export class App {
   private notifyTimer: ReturnType<typeof setTimeout> | null = null;
 
   private showNotify(msg: string): void {
-    const w = document.getElementById('footer-w');
-    const h = document.getElementById('footer-h');
-    const area = document.getElementById('footer-area');
-    if (w) w.textContent = msg;
-    if (h) h.textContent = '';
-    if (area) area.textContent = '';
+    const notice = document.getElementById('footer-notice');
+    if (!notice) return;
+    notice.textContent = msg;
+    notice.title = msg; // the footer may cut off a long message
     if (this.notifyTimer !== null) clearTimeout(this.notifyTimer);
     this.notifyTimer = setTimeout(() => {
       this.notifyTimer = null;
-      this.requestRender();
-    }, 3000);
+      notice.textContent = '';
+      notice.title = '';
+    }, NOTICE_MS);
   }
 
   // ─── Right panel ────────────────────────────────────────────────────────────
@@ -1864,7 +1869,6 @@ export class App {
       getActiveTool: () => this.activeTool,
       getDrcErrors: () => this.drcErrors,
       getDiffStep: () => this.diffStep,
-      isNotifying: () => this.notifyTimer !== null,
       panToWorld: (x: number, y: number) => this.panToWorld(x, y),
     };
   }

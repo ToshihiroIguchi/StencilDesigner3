@@ -60,17 +60,26 @@ function ensureCW(ring: Ring): Ring {
   return signedArea2(ring) <= 0 ? ring : [...ring].reverse();
 }
 
-/** Check for self-intersections using O(n²) sweep. Returns true if self-intersecting. */
+/** Returns true if self-intersecting. Only edges whose x ranges overlap are compared. */
 export function hasSelfIntersection(ring: Ring): boolean {
   const n = ring.length;
   if (n < 4) return false;
-  for (let i = 0; i < n; i++) {
+  const minX = ring.map((p, i) => Math.min(p.x, ring[(i + 1) % n].x));
+  const order = minX.map((_, i) => i).sort((a, b) => minX[a] - minX[b]);
+  for (let k = 0; k < n; k++) {
+    const i = order[k];
     const a1 = ring[i];
     const a2 = ring[(i + 1) % n];
-    for (let j = i + 2; j < n; j++) {
-      if (i === 0 && j === n - 1) continue; // adjacent edges
+    const maxX = Math.max(a1.x, a2.x);
+    const minY = Math.min(a1.y, a2.y);
+    const maxY = Math.max(a1.y, a2.y);
+    for (let m = k + 1; m < n && minX[order[m]] <= maxX; m++) {
+      const j = order[m];
+      const gap = Math.abs(i - j);
+      if (gap === 1 || gap === n - 1) continue; // adjacent edges
       const b1 = ring[j];
       const b2 = ring[(j + 1) % n];
+      if ((b1.y < minY && b2.y < minY) || (b1.y > maxY && b2.y > maxY)) continue;
       if (segmentsIntersect(a1, a2, b1, b2)) return true;
     }
   }

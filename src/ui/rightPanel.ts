@@ -18,12 +18,10 @@ export interface PanelDeps {
   getActiveTool(): unknown;
   getDrcErrors(): DrcError[];
   getDiffStep(): 0 | 1 | 2;
-  isNotifying(): boolean;
   panToWorld(x: number, y: number): void;
 }
 
 export function updateFooter(state: AppState, deps: PanelDeps): void {
-  if (deps.isNotifying()) return;
   const el = (id: string) => document.getElementById(id);
   const unit = state.displayUnit;
   const f = (v: number) => UnitConverter.formatOutput(v, unit);

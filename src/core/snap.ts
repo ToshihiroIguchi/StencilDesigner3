@@ -1,5 +1,5 @@
 import type { Point, Polygon, Ring } from '../types';
-import { dist, isRingCircleLike, ringCentroid, midpoint, snapToGrid, snapToGridShifted } from './geometry';
+import { dist, isRingCircleLike, ringCentroid, midpoint, snapToGrid, snapToGridShifted, polygonBbox } from './geometry';
 import type { ReferenceIndex, ReferenceSegment } from './reference';
 
 export type SnapKind = 'grid' | 'vertex' | 'midpoint' | 'center' | 'edge';
@@ -195,6 +195,9 @@ export function findSelectionSnap(
   let bestDist = snapRadius;
 
   if (staticShapes.length > 0 || references) {
+    // Every snap point of a shape lies within its bounding box.
+    const boxes = staticShapes.map(polygonBbox);
+
     for (const v of movingVertices) {
       // Find where this vertex would end up under raw mouse dragging
       const vDragged = {
@@ -204,12 +207,17 @@ export function findSelectionSnap(
 
       // Only a reference line closer than the best candidate can improve it. Testing that
       // first keeps large selections responsive over a dense underlay.
-      if (staticShapes.length === 0
+      const nearShapes = staticShapes.filter((_, i) => {
+        const bb = boxes[i];
+        return vDragged.x >= bb.minX - snapRadius && vDragged.x <= bb.maxX + snapRadius
+          && vDragged.y >= bb.minY - snapRadius && vDragged.y <= bb.maxY + snapRadius;
+      });
+      if (nearShapes.length === 0
         && !references?.index.hasSegmentWithin(vDragged, bestDist, references.hiddenLayers)) continue;
 
       // Check if this dragged vertex snaps to any static shape within snapRadius
       const snapRes = findSnap(
-        vDragged, staticShapes, gridSize, snapRadius, undefined, gridOrigin, references, bestDist,
+        vDragged, nearShapes, gridSize, snapRadius, undefined, gridOrigin, references, bestDist,
       );
       if (snapRes.kind !== 'grid') {
         const d = dist(vDragged, snapRes.point);
