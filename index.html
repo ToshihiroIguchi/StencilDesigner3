@@ -322,6 +322,14 @@
       </div>
       <div id="drc-list"><p class="muted">No errors</p></div>
     </div>
+    <div class="panel-section" id="reference-panel" style="display:none">
+      <div class="panel-title">Reference Lines</div>
+      <p class="muted" id="reference-count"></p>
+      <label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer">
+        <input id="reference-show" type="checkbox" checked> Show and snap
+      </label>
+      <button id="btn-reference-remove" class="hdr-btn" style="width:100%;margin-top:6px;font-size:11px">Remove reference lines</button>
+    </div>
     <div class="panel-section" id="layer-panel">
       <div class="panel-title" style="display:flex;align-items:center">
         Layers
@@ -373,6 +381,10 @@
         <input id="dxf-import-gap" type="number" min="0.01" max="1" step="0.01" value="0.01" style="width:80px;background:var(--bg2);border:1px solid var(--border);color:var(--fg);padding:2px 6px;border-radius:3px;font-size:12px">
       </div>
       <div style="color:var(--fg2);font-size:11px" id="dxf-import-gap-hint">Joins line ends into closed shapes. Large values may connect unrelated lines.</div>
+      <label id="dxf-import-refs-row" style="display:flex;align-items:center;gap:6px;cursor:pointer" title="Shown and snappable, but not exported or checked by the DRC">
+        <input id="dxf-import-refs" type="checkbox" checked>
+        <span id="dxf-import-refs-label">Import open lines as reference lines</span>
+      </label>
       <div id="dxf-import-bbox" style="color:var(--fg2);font-size:11px">Dimensions: —</div>
     </div>
     <p style="font-size:12px;margin-bottom:8px">Select layers to import and configure apertures for stencil fabrication:</p>

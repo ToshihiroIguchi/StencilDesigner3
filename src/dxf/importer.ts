@@ -1,4 +1,5 @@
-import type { Polygon, Ring, Layer, Vertex, Annotation } from '../types';
+import type { Polygon, Ring, Layer, Vertex, Annotation, Point } from '../types';
+import { dedupePoints } from '../core/reference';
 import { decodeMtext, decodePercentCodes, decodeUnicodeEscapes, estimateTextExtentUm, topLeftOffset } from './mtext';
 import { newId } from '../types';
 import { normalizeAllWithStats, bbox, pointInRing, hasSelfIntersection } from '../normalize';
@@ -24,6 +25,12 @@ import * as ClipperLib from 'clipper-lib';
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type DxfEntity = any;
 
+/** A chain of segments that could not be closed into a ring. */
+export interface OpenPath {
+  layer: string;
+  points: Point[];
+}
+
 export interface ImportResult {
   polygons: Polygon[];
   layers: Layer[];
@@ -34,6 +41,8 @@ export interface ImportResult {
   annotations?: Annotation[];
   /** Geometry before line chaining, kept so it can be rebuilt with another gap tolerance. */
   source?: ImportSource;
+  /** Chains left open, offered as reference lines. */
+  openPaths?: OpenPath[];
 }
 
 export interface ImportSource {
@@ -516,6 +525,14 @@ export function buildImportResult(
     }
   }
 
+  const openPaths: OpenPath[] = [];
+  for (const [layer, chains] of openChainsByLayer) {
+    for (const chain of chains) {
+      const points = dedupePoints(chain);
+      if (points.length >= 2) openPaths.push({ layer, points });
+    }
+  }
+
   const allRings = [...repairedClosedRings, ...chainedRings];
   const classifiedPolygons = classifyAndBuildPolygons(allRings);
 
@@ -571,6 +588,7 @@ export function buildImportResult(
     polygons: normalized,
     layers: importedLayers,
     ignoredCounts,
+    openPaths: options.strokeOpenPaths ? [] : openPaths,
     unitName: options.unitName ?? 'mm',
     scale: options.scale ?? 1000,
     source: segments.length > 0 ? { segments, closedRings, rawLayers, options } : undefined,
@@ -590,6 +608,7 @@ export function rechainImport(result: ImportResult, gapToleranceUm: number): Imp
     ...result,
     polygons: rebuilt.polygons,
     layers: rebuilt.layers,
+    openPaths: rebuilt.openPaths,
     ignoredCounts: { ...skipped, ...rebuilt.ignoredCounts },
   };
 }

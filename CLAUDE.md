@@ -48,6 +48,7 @@ src/
   core/
     geometry.ts     — Shape factories, distance, DRC geometry helpers
     selection.ts    — Hit testing and snap point finding
+    reference.ts    — Reference line (underlay) helpers
     transform.ts    — move/resize/copy/delete/array
     boolean.ts      — union/difference via Clipper-lib
     fillet.ts       — fillet corner rounding

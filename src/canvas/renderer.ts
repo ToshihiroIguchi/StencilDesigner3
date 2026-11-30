@@ -1,10 +1,11 @@
-import type { AppState, Annotation, Dimension, DrcError, Layer, Point, Polygon, Ring, ViewTransform } from '../types';
+import type { AppState, Annotation, Dimension, DrcError, Layer, Point, Polygon, ReferenceLine, Ring, ViewTransform } from '../types';
 import { worldToCanvas } from '../types';
 import type { SnapResult, SelectionSnapResult } from '../core/snap';
 import { selectedIds } from '../core/transform';
 import { UnitConverter } from '../core/format';
 import { resolveDimension } from '../core/dimension-resolve';
 import { polygonBbox } from '../core/geometry';
+import { referenceBbox, type Bbox } from '../core/reference';
 
 function linetypeToDash(lt: string): number[] {
   switch (lt) {
@@ -50,6 +51,7 @@ const COLORS = {
 
 const RULER_SIZE = 24; // pixels
 const CULL_MARGIN_PX = 10; // covers stroke widths and vertex handles
+const REFERENCE_ALPHA = 0.55;
 
 export interface DraftShape {
   type: 'rect' | 'circle' | 'fillet-preview' | 'polygon' | 'line';
@@ -148,16 +150,21 @@ export class CanvasRenderer {
       this.drawTempRefPointGuides(extras.tempRefPoint, vt);
     }
 
+    // Reference lines (underlay, drawn below the shapes)
+    const layerMap = new Map(state.layers.map((l) => [l.name, l]));
+    if (state.showReferences && state.references.length > 0) {
+      this.drawReferences(state.references, layerMap, vt);
+    }
+
     // Shapes
     const selIds = selectedIds(state.selection);
     const drcErrorIds = new Set(
       drcErrors?.flatMap((e) => e.shapeId2 ? [e.shapeId, e.shapeId2] : [e.shapeId]) ?? [],
     );
-    const layerMap = new Map(state.layers.map((l) => [l.name, l]));
     for (const shape of state.shapes) {
       const layer = layerMap.get(shape.layer);
       if (layer && !layer.visible) continue;
-      if (!this.isOnScreen(shape, vt)) continue;
+      if (!this.isOnScreen(polygonBbox(shape), vt)) continue;
       this.drawPolygon(shape, selIds.has(shape.id), vt, showAllVertices, filletStatuses, drcErrorIds.has(shape.id), layer);
     }
 
@@ -448,8 +455,39 @@ export class CanvasRenderer {
     ctx.stroke();
   }
 
-  private isOnScreen(poly: Polygon, vt: ViewTransform): boolean {
-    const bb = polygonBbox(poly);
+  private drawReferences(lines: ReferenceLine[], layerMap: Map<string, Layer>, vt: ViewTransform): void {
+    const ctx = this.ctx;
+    const byLayer = new Map<string, ReferenceLine[]>();
+    for (const line of lines) {
+      if (layerMap.get(line.layer)?.visible === false) continue;
+      if (!this.isOnScreen(referenceBbox(line), vt)) continue;
+      const group = byLayer.get(line.layer);
+      if (group) group.push(line);
+      else byLayer.set(line.layer, [line]);
+    }
+
+    ctx.save();
+    ctx.globalAlpha = REFERENCE_ALPHA;
+    ctx.lineWidth = 1;
+    ctx.setLineDash([]);
+    for (const [name, group] of byLayer) {
+      ctx.strokeStyle = layerMap.get(name)?.color ?? COLORS.shape;
+      // One path per colour: stroking many small paths is much slower.
+      ctx.beginPath();
+      for (const line of group) {
+        const first = worldToCanvas(line.points[0].x, line.points[0].y, vt);
+        ctx.moveTo(first.x, first.y);
+        for (let i = 1; i < line.points.length; i++) {
+          const cp = worldToCanvas(line.points[i].x, line.points[i].y, vt);
+          ctx.lineTo(cp.x, cp.y);
+        }
+      }
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  private isOnScreen(bb: Bbox, vt: ViewTransform): boolean {
     const min = worldToCanvas(bb.minX, bb.minY, vt);
     const max = worldToCanvas(bb.maxX, bb.maxY, vt);
     return max.x >= -CULL_MARGIN_PX && min.x <= this.width + CULL_MARGIN_PX

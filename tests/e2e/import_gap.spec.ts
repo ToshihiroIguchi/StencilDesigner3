@@ -21,7 +21,12 @@ test('raising the gap tolerance in the import dialog closes a gapped outline', a
   const layers = page.locator('#dxf-import-layers');
   const ok = page.locator('#dxf-import-ok');
   await expect(layers).toContainText('A (0 shapes)');
+  // The open outline can only be imported as a reference line.
+  const refs = page.locator('#dxf-import-refs');
+  await refs.uncheck();
   await expect(ok).toBeDisabled();
+  await refs.check();
+  await expect(ok).toBeEnabled();
 
   await page.locator('#dxf-import-gap').fill('0.3');
   await page.locator('#dxf-import-gap').press('Tab');

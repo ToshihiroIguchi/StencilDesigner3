@@ -288,12 +288,18 @@ function migrateState(s: Partial<AppState>): AppState {
     state = { ...state, schemaVersion: 7 };
   }
 
+  if (v < 8) {
+    state = { ...state, schemaVersion: 8 };
+  }
+
   const finalState = {
     ...(state as AppState),
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     dimensions: (state as any).dimensions ?? [],
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     annotations: (state as any).annotations ?? [],
+    references: (state.references ?? []).filter((r) => (r.points?.length ?? 0) >= 2),
+    showReferences: state.showReferences ?? true,
   };
 
   const defaultApertureMap: Record<string, boolean> = {
@@ -325,6 +331,7 @@ function migrateState(s: Partial<AppState>): AppState {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   finalState.annotations = (finalState.annotations as any[]).map(fixLayer) as typeof finalState.annotations;
 
+  finalState.references = finalState.references.map(fixLayer);
   finalState.shapes = normalizeAll(finalState.shapes);
 
   return finalState;

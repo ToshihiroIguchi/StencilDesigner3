@@ -190,9 +190,11 @@ async function deleteLayer(deps: LayerPanelDeps, name: string): Promise<void> {
     return;
   }
   const shapeCount = state.shapes.filter((s) => s.layer === name).length;
+  const referenceCount = state.references.filter((r) => r.layer === name).length;
+  const referenceNote = referenceCount > 0 ? ` and ${referenceCount} reference line(s)` : '';
   if (shapeCount === 0) {
     const ok = await showMessageModal({
-      title: 'Delete Layer', message: `Delete layer "${name}"?`,
+      title: 'Delete Layer', message: `Delete layer "${name}"${referenceNote}?`,
       okText: 'Delete', cancelText: 'Cancel', danger: true,
     });
     if (!ok) return;
@@ -208,7 +210,7 @@ async function deleteLayer(deps: LayerPanelDeps, name: string): Promise<void> {
   const btnDel = document.getElementById('layer-delete-destroy') as HTMLButtonElement;
   const btnCancel = document.getElementById('layer-delete-cancel') as HTMLButtonElement;
 
-  msg.textContent = `Layer "${name}" has ${shapeCount} shape(s).`;
+  msg.textContent = `Layer "${name}" has ${shapeCount} shape(s)${referenceNote}.`;
   targetSel.innerHTML = state.layers
     .filter((l) => l.name !== name && l.name !== 'DIMENSIONS')
     .map((l) => `<option value="${escHtml(l.name)}" translate="no">${escHtml(l.name)}</option>`)
@@ -227,7 +229,7 @@ async function deleteLayer(deps: LayerPanelDeps, name: string): Promise<void> {
   const onDel = async () => {
     const ok = await showMessageModal({
       title: 'Delete Layer',
-      message: `Delete layer "${name}" and its ${shapeCount} shape(s)?`,
+      message: `Delete layer "${name}" with its ${shapeCount} shape(s)${referenceNote}?`,
       okText: 'Delete', cancelText: 'Cancel', danger: true,
     });
     if (!ok) return;
