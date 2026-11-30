@@ -27,7 +27,7 @@ import { loadPrefs } from '../state/autosave';
 import {
   listDocs, loadDoc, saveDoc, createDoc, deleteDoc, renameDoc,
   getCurrentDocId, setCurrentDocId,
-  migrateLegacyKey, uniqueUntitledName, markDirty, getIsDirty, startDocAutosave, setAutosavePaused,
+  migrateLegacyKey, uniqueUntitledName, uniqueDocName, markDirty, getIsDirty, startDocAutosave, setAutosavePaused,
 } from '../state/docStore';
 import { importDxf, rechainImport, DEFAULT_GAP_TOLERANCE_UM, type ImportResult } from '../dxf/importer';
 import { decodeDxf } from '../dxf/encoding';
@@ -97,6 +97,7 @@ export class App {
   private duplicatePitchY = 2000;   // µm — last-used Duplicate pitch Y
   private drcConfig: DrcConfig = { ...DEFAULT_DRC_CONFIG };
   private drcErrors: DrcError[] = [];
+  private drcInputs: [AppState['shapes'], AppState['layers'], DrcConfig] | null = null;
   private diffStep: 0 | 1 | 2 = 0;
   private diffBaseId: string | null = null;
   private currentDocId: string | null = null;
@@ -107,6 +108,9 @@ export class App {
   private storageBannerTimer: ReturnType<typeof setTimeout> | null = null;
   private dragCounter = 0;
   private tempRefPoint: Point | null = null;
+  /** Kept between imports so the DWG WASM module is initialized only once. */
+  private dwgWorker: Worker | null = null;
+  private dwgImportRunning = false;
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
@@ -253,7 +257,7 @@ export class App {
 
   private doRender(): void {
     const state = this.history.state;
-    this.drcErrors = runDrc(state.shapes, state.layers, this.drcConfig);
+    this.updateDrc(state);
     const rubberBand = this.activeTool instanceof SelectTool
       ? (this.activeTool.getRubberBand() ?? undefined)
       : undefined;
@@ -298,6 +302,14 @@ export class App {
     this.updateFooter(state);
     this.updateRightPanel(state);
     this.updateUndoButtons();
+  }
+
+  /** Re-runs the DRC only when its inputs change, so panning and zooming stay cheap. */
+  private updateDrc(state: AppState): void {
+    const prev = this.drcInputs;
+    if (prev && prev[0] === state.shapes && prev[1] === state.layers && prev[2] === this.drcConfig) return;
+    this.drcInputs = [state.shapes, state.layers, this.drcConfig];
+    this.drcErrors = runDrc(state.shapes, state.layers, this.drcConfig);
   }
 
   private setupEventListeners(): void {
@@ -986,7 +998,7 @@ export class App {
 
     try {
       const result = await importDxf(text);
-      await this.showImportDialog(result);
+      await this.showImportDialog(result, file.name);
     } catch (e) {
       await this.showMessageModal({ title: 'Import DXF', message: `DXF import failed: ${e}` });
     }
@@ -997,10 +1009,16 @@ export class App {
   }
 
   private async loadDwgFile(file: File): Promise<void> {
-    const buf = await file.arrayBuffer();
+    // The shared worker handles one request at a time.
+    if (this.dwgImportRunning) {
+      this.showNotify('A DWG import is already in progress.');
+      return;
+    }
+    this.dwgImportRunning = true;
     this.setLoading(true, 'Parsing DWG…');
     let result: ImportResult;
     try {
+      const buf = await file.arrayBuffer();
       result = await this.runDwgWorker(buf);
     } catch (e) {
       await this.showMessageModal({
@@ -1012,25 +1030,32 @@ export class App {
       // Hide the overlay before showing any modal — it sits above modals (z-index)
       // and would otherwise block interaction with the import dialog.
       this.setLoading(false);
+      this.dwgImportRunning = false;
     }
 
-    await this.showImportDialog(result);
+    await this.showImportDialog(result, file.name);
   }
 
-  /** Runs DWG parsing in a Web Worker and resolves the ImportResult. buf is transferred (zero-copy). */
+  /**
+   * Runs DWG parsing in a Web Worker and resolves the ImportResult. buf is transferred (zero-copy).
+   * A worker that reported a failure is discarded, as its WASM state may be corrupt.
+   */
   private runDwgWorker(buf: ArrayBuffer): Promise<ImportResult> {
     return new Promise<ImportResult>((resolve, reject) => {
-      const worker = new Worker(new URL('../dwg/worker.ts', import.meta.url), { type: 'module' });
+      const worker = this.dwgWorker
+        ?? new Worker(new URL('../dwg/worker.ts', import.meta.url), { type: 'module' });
+      this.dwgWorker = worker;
+      const fail = (message: string) => {
+        worker.terminate();
+        this.dwgWorker = null;
+        reject(new Error(message));
+      };
       worker.onmessage = (e: MessageEvent<{ result?: ImportResult; error?: string }>) => {
-        worker.terminate();
-        if (e.data.error) reject(new Error(e.data.error));
+        if (e.data.error) fail(e.data.error);
         else if (e.data.result) resolve(e.data.result);
-        else reject(new Error('Worker returned an invalid response'));
+        else fail('Worker returned an invalid response');
       };
-      worker.onerror = (e) => {
-        worker.terminate();
-        reject(new Error(e.message || 'The worker raised an error'));
-      };
+      worker.onerror = (e) => fail(e.message || 'The worker raised an error');
       worker.postMessage({ buf }, [buf]);
     });
   }
@@ -1046,7 +1071,41 @@ export class App {
     overlay.hidden = !show;
   }
 
-  private async showImportDialog(parsed: ImportResult): Promise<void> {
+  private isDocumentEmpty(): boolean {
+    const s = this.history.state;
+    return s.shapes.length === 0 && s.dimensions.length === 0 && s.annotations.length === 0;
+  }
+
+  /**
+   * Makes the current document ready to receive an imported drawing: an empty one is
+   * reused, otherwise a new document named after the file is opened. Returns the name
+   * of the newly opened document, '' when reused, or null when switching failed.
+   */
+  private async prepareImportTarget(fileName: string): Promise<string | null> {
+    const baseName = fileName.replace(/\.(dxf|dwg)$/i, '') || 'Untitled';
+    const docs = await listDocs();
+
+    if (this.isDocumentEmpty()) {
+      const id = this.currentDocId;
+      if (id && /^Untitled( \d+)?$/.test(this.currentDocName)) {
+        const name = uniqueDocName(docs.filter((d) => d.id !== id), baseName);
+        await renameDoc(id, name);
+        this.currentDocName = name;
+        this.updateDocNameLabel();
+      }
+      return '';
+    }
+
+    const meta = await createDoc(uniqueDocName(docs, baseName));
+    await this.openDoc(meta.id);
+    if (this.currentDocId !== meta.id) {
+      await deleteDoc(meta.id);
+      return null;
+    }
+    return meta.name;
+  }
+
+  private async showImportDialog(parsed: ImportResult, fileName: string): Promise<void> {
     // Replaced whenever the gap tolerance changes.
     let result = parsed;
     // Open paths may still become shapes with a wider gap tolerance.
@@ -1126,7 +1185,9 @@ export class App {
       bboxEl.textContent = `Dimensions: ${wMm.toFixed(2)} × ${hMm.toFixed(2)} mm (${wIn.toFixed(3)} × ${hIn.toFixed(3)} in)`;
     };
 
-    const existingLayers = new Map(this.history.state.layers.map((l) => [l.name, l]));
+    // A non-empty document is left untouched and the drawing goes into a new one.
+    const targetLayers = this.isDocumentEmpty() ? this.history.state.layers : createDefaultState().layers;
+    const existingLayers = new Map(targetLayers.map((l) => [l.name, l]));
 
     // Build layer list
     layersDiv.innerHTML = '';
@@ -1154,6 +1215,7 @@ export class App {
       swatch.style.cssText = `display:inline-block;width:12px;height:12px;background:${layer.color};border:1px solid #555;border-radius:2px;flex-shrink:0`;
 
       const nameText = document.createElement('span');
+      nameText.translate = false;
       nameText.style.cssText = 'font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
       layerLabels.set(layer.name, (shapeCount) => {
         nameText.textContent = ` ${layer.name} (${shapeCount} shapes)${flags}`;
@@ -1237,12 +1299,15 @@ export class App {
         unitSelect?.removeEventListener('change', applyGapTolerance);
         gapInput.removeEventListener('change', applyGapTolerance);
         okBtn.disabled = false;
+        cancelBtn.disabled = false;
         okBtn.removeEventListener('click', onOk);
         cancelBtn.removeEventListener('click', onCancel);
       };
 
-      const onOk = () => {
-        cleanup();
+      const onOk = async () => {
+        // The dialog stays open until the target document is ready.
+        okBtn.disabled = true;
+        cancelBtn.disabled = true;
 
         const selectedLayers = new Set(
           [...layersDiv.querySelectorAll<HTMLInputElement>('.dxf-import-check:checked')].map((el) => el.value)
@@ -1255,8 +1320,10 @@ export class App {
         const ratio = getRatio();
         const basePolys = result.polygons.filter((p) => selectedLayers.has(p.layer));
 
-        if (basePolys.length === 0 && selectedLayers.size === 0) {
-          this.showNotify('Import canceled: No layers selected.');
+        const selectedAnnotations = (result.annotations ?? []).filter((a) => selectedLayers.has(a.layer));
+        if (basePolys.length === 0 && selectedAnnotations.length === 0) {
+          cleanup();
+          this.showNotify('Import canceled: Nothing selected to import.');
           resolve();
           return;
         }
@@ -1270,6 +1337,19 @@ export class App {
                 holes: p.holes.map((h) => h.map((v) => ({ ...v, x: Math.round(v.x * ratio), y: Math.round(v.y * ratio) }))),
               }))
             );
+
+        let newDocName: string | null = null;
+        try {
+          newDocName = await this.prepareImportTarget(fileName);
+        } catch (e) {
+          console.error('Failed to prepare the import target document:', e);
+          this.showNotify(`Import failed: ${e instanceof Error ? e.message : e}`);
+        }
+        cleanup();
+        if (newDocName === null) {
+          resolve();
+          return;
+        }
 
         // Determine new layers to create in document
         const state = this.history.state;
@@ -1287,8 +1367,7 @@ export class App {
 
         // Text entities (MTEXT / TEXT) become annotations, scaled like the geometry.
         const knownLayers = new Set([...currentExisting, ...newLayersToCreate.map((l) => l.name)]);
-        const annotationsToImport = (result.annotations ?? [])
-          .filter((a) => selectedLayers.has(a.layer))
+        const annotationsToImport = selectedAnnotations
           .map((a) => ({
             ...a,
             layer: knownLayers.has(a.layer) ? a.layer : state.activeLayerName,
@@ -1312,6 +1391,9 @@ export class App {
         }
         if (dropped) {
           msg += ` (${dropped} degenerate shapes skipped)`;
+        }
+        if (newDocName) {
+          msg += ` Opened as new document "${newDocName}".`;
         }
         this.showNotify(msg);
         resolve();
@@ -1559,6 +1641,8 @@ export class App {
       const id = this.currentDocId;
       const span = document.createElement('span');
       span.id = 'doc-name-label';
+      span.className = 'doc-name-label';
+      span.translate = false;
       input.replaceWith(span);
       if (newName && newName !== current && id) {
         await renameDoc(id, newName);

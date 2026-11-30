@@ -276,7 +276,11 @@ function chainSegments(
           // Ends within the default tolerance all count as touching.
           const raw = dist(p, segments[entry.idx][entry.end]);
           const distance = raw <= DEFAULT_GAP_TOLERANCE_UM ? 0 : raw;
-          if (distance <= tolerance && (!best || distance < best.distance)) best = { ...entry, distance };
+          if (distance <= tolerance && (!best || distance < best.distance)) {
+            best = { ...entry, distance };
+            // Nothing can beat a touching end, so stop scanning crowded cells.
+            if (distance === 0) return best;
+          }
         }
       }
     }

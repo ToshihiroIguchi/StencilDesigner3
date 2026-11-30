@@ -297,6 +297,7 @@ Select tools from the **left toolbar** or press the keyboard shortcut.
 
 #### Measure (M)
 - Click the first point on the canvas, then move the mouse to measure the distance, $\Delta X$, and $\Delta Y$ to the second point in real time.
+- Click again to fix the measurement. A third click starts a new one.
 - Hold **Shift** to snap to 45° angle increments.
 - Press **Esc** to clear the measurement.
 
@@ -357,6 +358,9 @@ Import and export actions live in the **File** menu in the header. You can also 
 - **Open Document…:** Opens the document manager modal listing all local documents stored in IndexedDB, with storage space usage and per-document delete/rename options.
 - **Open from Disk…:** Loads a previously saved `.stencil` or `.json` file from local disk.
 - **Document Renaming:** Click the document name label in the header to rename the active document.
+
+#### Importing CAD Drawings
+A DXF or DWG import opens in a **new document** named after the file, so the current drawing is left untouched. If the current document is empty, it is used instead.
 
 #### Import DXF
 Choose **Import DXF…** from the File menu (or drop a `.dxf` file).

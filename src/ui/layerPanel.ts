@@ -37,11 +37,11 @@ export function renderLayerPanel(deps: LayerPanelDeps, state: AppState): void {
     row.innerHTML = `
       <span class="lyr-active" title="Set active">${isActive ? '●' : '○'}</span>
       <input type="color" class="lyr-color" value="${layer.color}" title="Layer color">
-      <span class="lyr-name" title="${escHtml(layer.name)}">${escHtml(layer.name)}</span>
-      <button class="lyr-btn lyr-vis${isActive ? ' lyr-btn-disabled' : ''}" title="${isActive ? 'Active layer cannot be hidden' : 'Toggle visibility'}">${layer.visible ? 'V' : 'H'}</button>
-      <button class="lyr-btn lyr-lock${layer.locked ? ' on' : ''}" title="${layer.locked ? 'Unlock layer' : 'Lock layer'}" aria-pressed="${layer.locked ? 'true' : 'false'}">${layer.locked ? '\u{1F512}' : '\u{1F513}'}</button>
-      <button class="lyr-btn lyr-apt${layer.isAperture ? ' on' : ''}${layer.name === 'DIMENSIONS' ? ' lyr-btn-disabled' : ''}" title="${layer.name === 'DIMENSIONS' ? 'DIMENSIONS layer is never an aperture' : 'Toggle aperture (DRC + DXF export)'}">A</button>
-      <button class="lyr-btn lyr-del" title="Delete layer">×</button>
+      <span class="lyr-name" translate="no" title="${escHtml(layer.name)}">${escHtml(layer.name)}</span>
+      <button translate="no" class="lyr-btn lyr-vis${isActive ? ' lyr-btn-disabled' : ''}" title="${isActive ? 'Active layer cannot be hidden' : 'Toggle visibility'}">${layer.visible ? 'V' : 'H'}</button>
+      <button translate="no" class="lyr-btn lyr-lock${layer.locked ? ' on' : ''}" title="${layer.locked ? 'Unlock layer' : 'Lock layer'}" aria-pressed="${layer.locked ? 'true' : 'false'}">${layer.locked ? '\u{1F512}' : '\u{1F513}'}</button>
+      <button translate="no" class="lyr-btn lyr-apt${layer.isAperture ? ' on' : ''}${layer.name === 'DIMENSIONS' ? ' lyr-btn-disabled' : ''}" title="${layer.name === 'DIMENSIONS' ? 'DIMENSIONS layer is never an aperture' : 'Toggle aperture (DRC + DXF export)'}">A</button>
+      <button translate="no" class="lyr-btn lyr-del" title="Delete layer">×</button>
     `;
 
     row.querySelector('.lyr-active')?.addEventListener('click', () => setActiveLayer(deps, layer.name));
@@ -211,7 +211,7 @@ async function deleteLayer(deps: LayerPanelDeps, name: string): Promise<void> {
   msg.textContent = `Layer "${name}" has ${shapeCount} shape(s).`;
   targetSel.innerHTML = state.layers
     .filter((l) => l.name !== name && l.name !== 'DIMENSIONS')
-    .map((l) => `<option value="${escHtml(l.name)}">${escHtml(l.name)}</option>`)
+    .map((l) => `<option value="${escHtml(l.name)}" translate="no">${escHtml(l.name)}</option>`)
     .join('');
 
   modal.style.display = '';

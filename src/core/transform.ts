@@ -103,9 +103,12 @@ export function resizePolygon(
   });
 }
 
-/** Add a new polygon to the state shapes. */
-export function addShape(shapes: Polygon[], poly: Polygon): Polygon[] {
-  return normalizeAll([...shapes, poly]);
+/**
+ * Append polygons to the state shapes. Only the new ones are normalized: existing
+ * shapes already are, and re-checking them makes large imports quadratic.
+ */
+export function addShapes(shapes: Polygon[], polys: Polygon[]): Polygon[] {
+  return [...shapes, ...normalizeAll(polys)];
 }
 
 /** Get selected polygon IDs from the selection array. */

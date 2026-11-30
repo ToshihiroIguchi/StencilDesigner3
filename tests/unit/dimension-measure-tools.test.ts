@@ -133,18 +133,41 @@ describe('MeasureTool (Length Measurement Tool)', () => {
     expect(overlay!.p2).toEqual(p2);
   });
 
-  it('consecutive MouseDown resets p1 to the newly clicked point', () => {
+  it('second MouseDown fixes the measurement so MouseMove no longer changes it', () => {
+    const p1 = { x: 500, y: 500 };
+    const p2 = { x: 1000, y: 500 };
+    const away = { x: 1200, y: 800 };
+
+    tool.onMouseDown(p1, p1, false, state);
+    tool.onMouseDown(p2, p2, false, state);
+    tool.onMouseMove(away, away, false, state);
+
+    expect(tool.getMeasureOverlay()).toEqual({ p1, p2 });
+  });
+
+  it('Shift on the second click fixes an angle-constrained end point', () => {
+    const p1 = { x: 0, y: 0 };
+    const click = { x: 1000, y: 40 };
+
+    tool.onMouseDown(p1, p1, false, state);
+    tool.onMouseDown(click, click, true, state);
+
+    expect(tool.getMeasureOverlay()!.p2.y).toBe(0);
+  });
+
+  it('third MouseDown starts a new measurement', () => {
     const p1 = { x: 500, y: 500 };
     const p2 = { x: 1000, y: 500 };
     const p3 = { x: 1200, y: 800 };
+    const p4 = { x: 1500, y: 900 };
 
     tool.onMouseDown(p1, p1, false, state);
-    tool.onMouseMove(p2, p2, false, state);
-    expect(tool.getP1()).toEqual(p1);
-
-    // Second click
+    tool.onMouseDown(p2, p2, false, state);
     tool.onMouseDown(p3, p3, false, state);
     expect(tool.getP1()).toEqual(p3);
+
+    tool.onMouseMove(p4, p4, false, state);
+    expect(tool.getMeasureOverlay()).toEqual({ p1: p3, p2: p4 });
   });
 
   it('cancel resets p1 and clears measure overlay', () => {
