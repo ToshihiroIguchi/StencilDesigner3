@@ -486,6 +486,41 @@ export interface BuildImportOptions {
   gapToleranceUm?: number;
 }
 
+export interface NormalizedImport {
+  polygons: Polygon[];
+  /** Outlines that cannot become shapes, to be kept as reference lines. */
+  paths: OpenPath[];
+  /** Shapes and holes that were dropped. */
+  degenerateCount: number;
+  /** How many of them are kept in paths. */
+  degenerateAsPaths: number;
+}
+
+/** Normalizes imported polygons, keeping the outline of everything that is dropped. */
+export function normalizeKeepingOutlines(
+  polygons: Polygon[],
+  shortRings: Array<{ ring: Ring; layer: string }> = [],
+): NormalizedImport {
+  const { polygons: normalized, dropped, droppedHoles } = normalizeAllWithStats(polygons);
+  const paths: OpenPath[] = [];
+  const addOutline = (ring: Ring, layer: string): boolean => {
+    const points = dedupePoints(ring.length > 2 ? [...ring, ring[0]] : ring);
+    if (points.length < 2) return false;
+    paths.push({ layer, points });
+    return true;
+  };
+  // Each entry is one dropped item; a dropped polygon takes its holes with it.
+  const items = [
+    ...dropped.map((p) => ({ rings: [p.outer, ...p.holes], layer: p.layer })),
+    ...[...droppedHoles, ...shortRings].map((r) => ({ rings: [r.ring], layer: r.layer })),
+  ];
+  let degenerateAsPaths = 0;
+  for (const { rings, layer } of items) {
+    if (rings.map((ring) => addOutline(ring, layer)).includes(true)) degenerateAsPaths++;
+  }
+  return { polygons: normalized, paths, degenerateCount: items.length, degenerateAsPaths };
+}
+
 /**
  * Shared back-end stage that builds an ImportResult from segments, closed rings,
  * and layer info. Used by both DXF and DWG importers.
@@ -577,38 +612,23 @@ export function buildImportResult(
     }
   }
 
-  const { polygons: normalized, droppedCount, dropped } = normalizeAllWithStats(allPolygons);
-
-  // Keep the outlines that cannot become shapes visible as reference lines.
-  const addOutline = (ring: Ring, layer: string): boolean => {
-    const points = dedupePoints(ring.length > 2 ? [...ring, ring[0]] : ring);
-    if (points.length < 2) return false;
-    openPaths.push({ layer, points });
-    return true;
-  };
-  let degenerateAsPaths = 0;
-  for (const poly of dropped) {
-    const added = [poly.outer, ...poly.holes].map((ring) => addOutline(ring, poly.layer));
-    if (added.includes(true)) degenerateAsPaths++;
-  }
   // Closed rings with fewer than 3 points never reach the shape builder.
-  for (const { ring, layer } of allRings) {
-    if (ring.length < 3) addOutline(ring, layer);
-  }
+  const outlines = normalizeKeepingOutlines(allPolygons, allRings.filter(({ ring }) => ring.length < 3));
+  openPaths.push(...outlines.paths);
   const ignoredCounts: Record<string, number> = {};
-  if (droppedCount > 0) {
-    ignoredCounts['DROPPED_DEGENERATE'] = droppedCount;
+  if (outlines.degenerateCount > 0) {
+    ignoredCounts['DROPPED_DEGENERATE'] = outlines.degenerateCount;
   }
   if (totalOpenChains > 0 && !options.strokeOpenPaths) {
     ignoredCounts['OPEN_PATHS'] = totalOpenChains;
   }
 
   return {
-    polygons: normalized,
+    polygons: outlines.polygons,
     layers: importedLayers,
     ignoredCounts,
     openPaths: options.strokeOpenPaths ? [] : openPaths,
-    degenerateAsPaths: options.strokeOpenPaths ? 0 : degenerateAsPaths,
+    degenerateAsPaths: options.strokeOpenPaths ? 0 : outlines.degenerateAsPaths,
     unitName: options.unitName ?? 'mm',
     scale: options.scale ?? 1000,
     source: segments.length > 0 ? { segments, closedRings, rawLayers, options } : undefined,

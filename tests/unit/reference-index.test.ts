@@ -12,7 +12,8 @@ vi.mock('localforage', () => ({
 import { ReferenceIndex } from '../../src/core/reference';
 import { findSnap, findSelectionSnap } from '../../src/core/snap';
 import { dist, midpoint } from '../../src/core/geometry';
-import { buildImportResult } from '../../src/dxf/importer';
+import { buildImportResult, normalizeKeepingOutlines } from '../../src/dxf/importer';
+import { convertDwgDatabase } from '../../src/dwg/importer';
 import { displayColor } from '../../src/canvas/renderer';
 import { loadDoc } from '../../src/state/docStore';
 import { createDefaultState, type Point, type ReferenceLine } from '../../src/types';
@@ -143,6 +144,39 @@ describe('degenerate outlines of an import', () => {
     const result = buildImportResult([], [{ ring: [vertex(0, 0), vertex(500, 500)], layer: '0' }], []);
 
     expect(result.openPaths).toEqual([{ layer: '0', points: [{ x: 0, y: 0 }, { x: 500, y: 500 }] }]);
+  });
+});
+
+describe('degenerate holes and rescaled shapes', () => {
+  const square = [vertex(0, 0), vertex(10_000, 0), vertex(10_000, 10_000), vertex(0, 10_000)];
+  const flat = [vertex(1000, 5000), vertex(2000, 5000), vertex(3000, 5000)];
+
+  it('keeps a hole without area as a reference path', () => {
+    const result = buildImportResult([], [{ ring: square, layer: '0' }, { ring: flat, layer: '0' }], []);
+
+    expect(result.polygons).toHaveLength(1);
+    expect(result.polygons[0].holes).toEqual([]);
+    expect(result.ignoredCounts.DROPPED_DEGENERATE).toBe(1);
+    expect(result.openPaths).toHaveLength(1);
+  });
+
+  it('counts a ring of a single point that cannot be drawn', () => {
+    const result = normalizeKeepingOutlines([], [{ ring: [vertex(1, 1), vertex(1, 1)], layer: '0' }]);
+
+    expect(result).toMatchObject({ paths: [], degenerateCount: 1, degenerateAsPaths: 0 });
+  });
+
+  it('keeps a two-point closed polyline of a DWG drawing', () => {
+    const db = {
+      header: { INSUNITS: 4 },
+      tables: {},
+      entities: [{ type: 'LWPOLYLINE', layer: '0', flag: 1, vertices: [{ x: 0, y: 0 }, { x: 1, y: 0 }] }],
+    };
+
+    const result = convertDwgDatabase(db as unknown as Parameters<typeof convertDwgDatabase>[0]);
+
+    expect(result.openPaths).toHaveLength(1);
+    expect(result.ignoredCounts.DROPPED_DEGENERATE).toBe(1);
   });
 });
 

@@ -138,21 +138,30 @@ export interface NormalizeAllStats {
   droppedCount: number;
   /** Input polygons that could not be normalized. */
   dropped: Polygon[];
+  /** Degenerate holes removed from polygons that were kept. */
+  droppedHoles: Array<{ ring: Ring; layer: string }>;
 }
 
 /** Normalize all polygons in a list with statistics on dropped degenerate shapes. */
 export function normalizeAllWithStats(polygons: Polygon[]): NormalizeAllStats {
   const result: Polygon[] = [];
   const dropped: Polygon[] = [];
+  const droppedHoles: NormalizeAllStats['droppedHoles'] = [];
   for (const poly of polygons) {
     try {
-      result.push(normalize(poly));
+      const normalized = normalize(poly);
+      result.push(normalized);
+      if (normalized.holes.length < poly.holes.length) {
+        for (const ring of poly.holes) {
+          if (normalizeRing(ring, true).length < 3) droppedHoles.push({ ring, layer: poly.layer });
+        }
+      }
     } catch (e) {
       dropped.push(poly);
       console.warn(`normalizeAll: dropped polygon ${poly.id} (layer="${poly.layer}"): ${e}`);
     }
   }
-  return { polygons: result, droppedCount: dropped.length, dropped };
+  return { polygons: result, droppedCount: dropped.length, dropped, droppedHoles };
 }
 
 /** Normalize all polygons in a list. Filters out degenerate ones. */
