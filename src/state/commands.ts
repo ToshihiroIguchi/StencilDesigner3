@@ -1,4 +1,4 @@
-import type { AppState, Command, Selection, Polygon, Ring, Layer, Dimension, DimensionAnchor, Point, Annotation } from '../types';
+import type { AppState, Command, Selection, Polygon, Ring, Layer, Dimension, DimensionAnchor, Point, Annotation, ReferenceLine } from '../types';
 import { DIMENSIONS_LAYER } from '../types';
 import { addShapes, moveShapes, deleteShapes, arrayCopyShapes } from '../core/transform';
 import { union, difference } from '../core/boolean';
@@ -112,6 +112,7 @@ export class ImportBatchCommand implements Command {
     private newLayers: Layer[],
     private polygons: Polygon[],
     private annotations: Annotation[] = [],
+    private references: ReferenceLine[] = [],
   ) {
     this.addedShapeIds = new Set(polygons.map((p) => p.id));
     this.addedAnnotationIds = new Set(annotations.map((a) => a.id));
@@ -128,6 +129,7 @@ export class ImportBatchCommand implements Command {
       layers: [...state.layers, ...this.actuallyAddedLayers],
       shapes,
       annotations: [...state.annotations, ...this.annotations],
+      references: [...state.references, ...this.references],
       selection: [],
     };
   }
@@ -136,6 +138,8 @@ export class ImportBatchCommand implements Command {
     const addedLayerNames = new Set(this.actuallyAddedLayers.map((l) => l.name));
     const shapes = state.shapes.filter((s) => !this.addedShapeIds.has(s.id));
     const annotations = state.annotations.filter((a) => !this.addedAnnotationIds.has(a.id));
+    const addedReferenceIds = new Set(this.references.map((r) => r.id));
+    const references = state.references.filter((r) => !addedReferenceIds.has(r.id));
     let layers = state.layers.filter((l) => !addedLayerNames.has(l.name));
     if (layers.length === 0) {
       layers = [{ name: '0', color: '#ffffff', linetype: 'CONTINUOUS', lineweight: -1, visible: true, locked: false, plot: true, isAperture: true }];
@@ -148,6 +152,7 @@ export class ImportBatchCommand implements Command {
       activeLayerName,
       shapes,
       annotations,
+      references,
       selection: [],
     };
   }
@@ -594,6 +599,7 @@ export class DeleteLayerCommand implements Command {
   private affectedShapes: Polygon[] = [];
   private savedDimensions: Dimension[] = [];
   private savedAnnotations: Annotation[] = [];
+  private savedReferences: ReferenceLine[] = [];
   constructor(private layerName: string, private mode: 'move' | 'delete', private moveTo?: string) {}
   do(state: AppState): AppState {
     if (state.layers.length <= 1) return state;
@@ -606,6 +612,7 @@ export class DeleteLayerCommand implements Command {
     this.affectedShapes = state.shapes.filter((s) => s.layer === this.layerName);
     this.savedDimensions = state.dimensions;
     this.savedAnnotations = state.annotations;
+    this.savedReferences = state.references;
 
     const newLayers = state.layers.filter((l) => l.name !== this.layerName);
     const newShapes =
@@ -627,6 +634,11 @@ export class DeleteLayerCommand implements Command {
         ? state.annotations.map((a) => (a.layer === this.layerName ? { ...a, layer: this.moveTo! } : a))
         : state.annotations.filter((a) => a.layer !== this.layerName);
 
+    const newReferences =
+      this.mode === 'move' && this.moveTo
+        ? state.references.map((r) => (r.layer === this.layerName ? { ...r, layer: this.moveTo! } : r))
+        : state.references.filter((r) => r.layer !== this.layerName);
+
     const newActive = this.savedWasActive ? pickFallbackActiveLayer(newLayers) : state.activeLayerName;
     return {
       ...state,
@@ -634,6 +646,7 @@ export class DeleteLayerCommand implements Command {
       shapes: newShapes,
       dimensions: newDims,
       annotations: newAnnotations,
+      references: newReferences,
       activeLayerName: newActive,
       selection: [],
     };
@@ -656,6 +669,7 @@ export class DeleteLayerCommand implements Command {
       shapes: restoredShapes,
       dimensions: this.savedDimensions,
       annotations: this.savedAnnotations,
+      references: this.savedReferences,
       activeLayerName: this.savedWasActive ? this.savedActiveName : state.activeLayerName,
       selection: this.savedSelection,
     };
@@ -681,6 +695,7 @@ export class RenameLayerCommand implements Command {
       shapes: state.shapes.map((s) => (s.layer === this.oldName ? { ...s, layer: this.newName } : s)),
       dimensions: state.dimensions.map((d) => (d.layer === this.oldName ? { ...d, layer: this.newName } : d)),
       annotations: state.annotations.map((a) => (a.layer === this.oldName ? { ...a, layer: this.newName } : a)),
+      references: state.references.map((r) => (r.layer === this.oldName ? { ...r, layer: this.newName } : r)),
       activeLayerName: state.activeLayerName === this.oldName ? this.newName : state.activeLayerName,
     };
   }
@@ -692,8 +707,21 @@ export class RenameLayerCommand implements Command {
       shapes: state.shapes.map((s) => (s.layer === this.newName ? { ...s, layer: this.oldName } : s)),
       dimensions: state.dimensions.map((d) => (d.layer === this.newName ? { ...d, layer: this.oldName } : d)),
       annotations: state.annotations.map((a) => (a.layer === this.newName ? { ...a, layer: this.oldName } : a)),
+      references: state.references.map((r) => (r.layer === this.newName ? { ...r, layer: this.oldName } : r)),
       activeLayerName: state.activeLayerName === this.newName ? this.oldName : state.activeLayerName,
     };
+  }
+}
+
+// ─── Remove Reference Lines ───────────────────────────────────────────────────
+export class RemoveReferencesCommand implements Command {
+  private removed: ReferenceLine[] = [];
+  do(state: AppState): AppState {
+    this.removed = state.references;
+    return { ...state, references: [] };
+  }
+  undo(state: AppState): AppState {
+    return { ...state, references: this.removed };
   }
 }
 

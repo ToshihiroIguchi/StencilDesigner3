@@ -204,6 +204,14 @@ export function updateRightPanel(state: AppState, deps: RightPanelDeps): void {
     }
   }
 
+  // Reference lines panel, shown only when the document has some
+  const refPanel = document.getElementById('reference-panel');
+  if (refPanel) refPanel.style.display = state.references.length > 0 ? '' : 'none';
+  const refCount = document.getElementById('reference-count');
+  if (refCount) setHtml(refCount, `${state.references.length} line(s)`);
+  const refShow = document.getElementById('reference-show') as HTMLInputElement | null;
+  if (refShow) refShow.checked = state.showReferences;
+
   // Layer panel
   deps.renderLayerPanel(state);
 

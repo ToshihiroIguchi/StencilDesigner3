@@ -110,6 +110,16 @@ export interface Annotation {
   layer: string;     // default 'DIMENSIONS'
 }
 
+/**
+ * Open line imported from a CAD drawing as an underlay. It is displayed and can be
+ * snapped to, but is not a shape: it is never exported, DRC-checked or edited.
+ */
+export interface ReferenceLine {
+  id: string;
+  layer: string;
+  points: Point[]; // open polyline, at least 2 points
+}
+
 export interface AppState {
   shapes: Polygon[];
   activeTool: ToolType;
@@ -124,6 +134,8 @@ export interface AppState {
   activeLayerName: string;
   dimensions: Dimension[];
   annotations: Annotation[];
+  references: ReferenceLine[];
+  showReferences: boolean; // view setting, not undoable
   displayUnit: 'mm' | 'um';
   schemaVersion: number;
 }
@@ -204,8 +216,10 @@ export function createDefaultState(): AppState {
     activeLayerName: '0',
     dimensions: [],
     annotations: [],
+    references: [],
+    showReferences: true,
     displayUnit: 'um',
-    schemaVersion: 7,
+    schemaVersion: 8,
   };
 }
 

@@ -1,5 +1,5 @@
 import type { AppState, Layer, Point, Selection, ToolType, Polygon } from '../types';
-import { createDefaultState, canvasToWorld } from '../types';
+import { createDefaultState, canvasToWorld, newId } from '../types';
 import { History } from '../state/history';
 import { CanvasRenderer } from '../canvas/renderer';
 import { SelectTool } from '../tools/select';
@@ -21,6 +21,7 @@ import {
   DuplicateCommand, MoveCommand,
   PasteCommand,
   ImportBatchCommand,
+  RemoveReferencesCommand,
 } from '../state/commands';
 import { normalizeAll } from '../normalize';
 import { loadPrefs } from '../state/autosave';
@@ -39,6 +40,7 @@ import { resolveDimension } from '../core/dimension-resolve';
 import { runDrc, DEFAULT_DRC_CONFIG, type DrcConfig } from '../core/drc';
 import type { DrcError } from '../types';
 import { UnitConverter } from '../core/format';
+import { dedupePoints, referenceBbox } from '../core/reference';
 import {
   showMessageModal as showMessageModalImpl,
   showDuplicateModal as showDuplicateModalImpl,
@@ -212,8 +214,15 @@ export class App {
       effectiveGrid,
       state.snapRadius / state.zoom,
       undefined,
-      this.tempRefPoint ?? undefined
+      this.tempRefPoint ?? undefined,
+      this.snappableReferences(state)
     );
+  }
+
+  private snappableReferences(state: AppState): AppState['references'] {
+    if (!state.showReferences) return [];
+    const hidden = new Set(state.layers.filter((l) => !l.visible).map((l) => l.name));
+    return state.references.filter((r) => !hidden.has(r.layer));
   }
 
   private getSelectionSnap(
@@ -242,7 +251,8 @@ export class App {
       staticShapes,
       effectiveGrid,
       state.snapRadius / state.zoom,
-      this.tempRefPoint ?? undefined
+      this.tempRefPoint ?? undefined,
+      this.snappableReferences(state)
     );
   }
 
@@ -407,6 +417,19 @@ export class App {
       setFilletRadius: (um) => { this.filletRadius = um; },
       getDrcConfig: () => this.drcConfig,
       setDrcConfig: (cfg) => { this.drcConfig = cfg; },
+    });
+
+    // Reference lines panel
+    document.getElementById('reference-show')?.addEventListener('change', (e) => {
+      this.history.state.showReferences = (e.target as HTMLInputElement).checked;
+      markDirty();
+      this.requestRender();
+    });
+    document.getElementById('btn-reference-remove')?.addEventListener('click', () => {
+      if (this.history.state.references.length === 0) return;
+      this.history.execute(new RemoveReferencesCommand());
+      markDirty();
+      this.requestRender();
     });
 
     // DXF file input
@@ -1073,7 +1096,8 @@ export class App {
 
   private isDocumentEmpty(): boolean {
     const s = this.history.state;
-    return s.shapes.length === 0 && s.dimensions.length === 0 && s.annotations.length === 0;
+    return s.shapes.length === 0 && s.dimensions.length === 0 && s.annotations.length === 0
+      && s.references.length === 0;
   }
 
   /**
@@ -1109,7 +1133,7 @@ export class App {
     // Replaced whenever the gap tolerance changes.
     let result = parsed;
     // Open paths may still become shapes with a wider gap tolerance.
-    if (result.polygons.length === 0 && !result.ignoredCounts['OPEN_PATHS']) {
+    if (result.polygons.length === 0 && !result.openPaths?.length) {
       const ignored = Object.entries(result.ignoredCounts)
         .map(([k, n]) => `${k}: ${n}`)
         .join('\n');
@@ -1129,6 +1153,10 @@ export class App {
     const gapInput = document.getElementById('dxf-import-gap') as HTMLInputElement;
     const gapRow = document.getElementById('dxf-import-gap-row') as HTMLElement;
     const gapHint = document.getElementById('dxf-import-gap-hint') as HTMLElement;
+    const refsInput = document.getElementById('dxf-import-refs') as HTMLInputElement;
+    const refsRow = document.getElementById('dxf-import-refs-row') as HTMLElement;
+    const refsLabel = document.getElementById('dxf-import-refs-label') as HTMLElement;
+    const selectedPaths = () => (refsInput.checked ? result.openPaths ?? [] : []);
 
     const detectedUnit = result.unitName ?? 'mm';
     const detectedScale = result.scale ?? 1000;
@@ -1172,7 +1200,11 @@ export class App {
 
     const updateDimensionsText = () => {
       if (!bboxEl) return;
-      const b = computeTotalBbox(result.polygons);
+      // Open paths are measured like polygons when they will be imported.
+      const b = computeTotalBbox([
+        ...result.polygons,
+        ...selectedPaths().map((p) => ({ id: '', layer: p.layer, holes: [], outer: p.points.map((v) => ({ ...v, id: '' })) })),
+      ]);
       if (!b) {
         bboxEl.textContent = 'Dimensions: 0 × 0 mm';
         return;
@@ -1191,7 +1223,7 @@ export class App {
 
     // Build layer list
     layersDiv.innerHTML = '';
-    const layerLabels = new Map<string, (shapeCount: number) => void>();
+    const layerLabels = new Map<string, (shapeCount: number, lineCount: number) => void>();
     for (const layer of result.layers) {
       const existing = existingLayers.get(layer.name);
       // An existing document layer keeps its own state, so show what will actually apply.
@@ -1217,8 +1249,9 @@ export class App {
       const nameText = document.createElement('span');
       nameText.translate = false;
       nameText.style.cssText = 'font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
-      layerLabels.set(layer.name, (shapeCount) => {
-        nameText.textContent = ` ${layer.name} (${shapeCount} shapes)${flags}`;
+      layerLabels.set(layer.name, (shapeCount, lineCount) => {
+        const lines = lineCount > 0 ? ` + ${lineCount} lines` : '';
+        nameText.textContent = ` ${layer.name} (${shapeCount} shapes)${lines}${flags}`;
       });
 
       importLabel.appendChild(importCb);
@@ -1263,13 +1296,20 @@ export class App {
     /** Refreshes everything that depends on the imported geometry. */
     const refresh = () => {
       for (const [name, setCount] of layerLabels) {
-        setCount(result.polygons.filter((p) => p.layer === name).length);
+        setCount(
+          result.polygons.filter((p) => p.layer === name).length,
+          selectedPaths().filter((p) => p.layer === name).length,
+        );
       }
-      const ignored = Object.entries(result.ignoredCounts);
+      const pathCount = result.openPaths?.length ?? 0;
+      refsRow.style.display = pathCount > 0 ? 'flex' : 'none';
+      refsLabel.textContent = `Import ${pathCount} open lines as reference lines`;
+      const ignored = Object.entries(result.ignoredCounts)
+        .filter(([type]) => !(type === 'OPEN_PATHS' && refsInput.checked));
       note.textContent = ignored.length > 0
         ? 'Ignored: ' + ignored.map(([t, c]) => `${c} ${formatIgnoredType(t)}`).join(', ')
         : '';
-      okBtn.disabled = result.polygons.length === 0 && !result.annotations?.length;
+      okBtn.disabled = result.polygons.length === 0 && !result.annotations?.length && selectedPaths().length === 0;
       updateDimensionsText();
     };
 
@@ -1288,6 +1328,8 @@ export class App {
     gapRow.style.display = parsed.source ? 'flex' : 'none';
     gapHint.style.display = parsed.source ? '' : 'none';
     gapInput.addEventListener('change', applyGapTolerance);
+    refsInput.checked = true;
+    refsInput.addEventListener('change', refresh);
     unitSelect?.addEventListener('change', applyGapTolerance);
     refresh();
 
@@ -1298,6 +1340,7 @@ export class App {
         modal.style.display = 'none';
         unitSelect?.removeEventListener('change', applyGapTolerance);
         gapInput.removeEventListener('change', applyGapTolerance);
+        refsInput.removeEventListener('change', refresh);
         okBtn.disabled = false;
         cancelBtn.disabled = false;
         okBtn.removeEventListener('click', onOk);
@@ -1321,7 +1364,8 @@ export class App {
         const basePolys = result.polygons.filter((p) => selectedLayers.has(p.layer));
 
         const selectedAnnotations = (result.annotations ?? []).filter((a) => selectedLayers.has(a.layer));
-        if (basePolys.length === 0 && selectedAnnotations.length === 0) {
+        const basePaths = selectedPaths().filter((p) => selectedLayers.has(p.layer));
+        if (basePolys.length === 0 && selectedAnnotations.length === 0 && basePaths.length === 0) {
           cleanup();
           this.showNotify('Import canceled: Nothing selected to import.');
           resolve();
@@ -1375,13 +1419,26 @@ export class App {
             heightUm: Math.max(1, Math.round(a.heightUm * ratio)),
           }));
 
-        this.history.execute(new ImportBatchCommand(newLayersToCreate, polygonsToImport, annotationsToImport));
+        const referencesToImport = basePaths
+          .map((p) => ({
+            id: newId(),
+            layer: knownLayers.has(p.layer) ? p.layer : state.activeLayerName,
+            points: dedupePoints(p.points.map((v) => ({ x: Math.round(v.x * ratio), y: Math.round(v.y * ratio) }))),
+          }))
+          .filter((r) => r.points.length >= 2);
+
+        // Newly imported reference lines must be visible.
+        if (referencesToImport.length > 0) this.history.state.showReferences = true;
+        this.history.execute(new ImportBatchCommand(
+          newLayersToCreate, polygonsToImport, annotationsToImport, referencesToImport,
+        ));
         markDirty();
         this.fitToContent();
 
         const dropped = result.ignoredCounts['DROPPED_DEGENERATE'];
         let msg = `Imported ${polygonsToImport.length} shapes` +
           (annotationsToImport.length > 0 ? ` and ${annotationsToImport.length} text notes` : '') +
+          (referencesToImport.length > 0 ? ` and ${referencesToImport.length} reference lines` : '') +
           ` across ${selectedLayers.size} layers.`;
         const imported = this.history.state.layers.filter((l) => selectedLayers.has(l.name));
         const hidden = imported.filter((l) => !l.visible).length;
@@ -1436,7 +1493,7 @@ export class App {
     const viewW = this.canvas.clientWidth - RULER;
     const viewH = this.canvas.clientHeight - RULER;
 
-    if (state.shapes.length === 0 && state.dimensions.length === 0 && state.annotations.length === 0) {
+    if (this.isDocumentEmpty()) {
       this.setDefaultEmptyView();
       this.requestRender();
       return;
@@ -1460,6 +1517,11 @@ export class App {
     for (const a of state.annotations) {
       expandBbox(a.origin.x, a.origin.y);
     }
+    for (const r of state.references) {
+      const bb = referenceBbox(r);
+      expandBbox(bb.minX, bb.minY);
+      expandBbox(bb.maxX, bb.maxY);
+    }
 
     const contentW = maxX - minX || 1;
     const contentH = maxY - minY || 1;
@@ -1482,8 +1544,7 @@ export class App {
   }
 
   private resetZoom(): void {
-    const state = this.history.state;
-    if (state.shapes.length === 0 && state.dimensions.length === 0 && state.annotations.length === 0) {
+    if (this.isDocumentEmpty()) {
       this.setDefaultEmptyView();
     } else {
       this.fitToContent();
@@ -1590,7 +1651,7 @@ export class App {
     this.history.loadState(state);
     const s = this.history.state;
     s.gridSize = computeNiceGridSize(s.zoom);
-    if (s.shapes.length === 0 && s.dimensions.length === 0 && s.annotations.length === 0) {
+    if (this.isDocumentEmpty()) {
       this.setDefaultEmptyView();
     }
     this.currentDocId = id;
