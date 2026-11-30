@@ -15,7 +15,7 @@ import { TextTool } from '../tools/text';
 import { AnnotationTool } from '../tools/annotation';
 import { CutTool } from '../tools/cut';
 import { hitTest, hitTestAnnotation } from '../core/selection';
-import { findSnap, type SnapResult, findSelectionSnap, type SelectionSnapResult } from '../core/snap';
+import { findSnap, type SnapResult, findSelectionSnap, type SelectionSnapResult, type ReferenceSnapSource } from '../core/snap';
 import {
   DeleteCommand, UnionCommand, DifferenceCommand,
   DuplicateCommand, MoveCommand,
@@ -40,7 +40,7 @@ import { resolveDimension } from '../core/dimension-resolve';
 import { runDrc, DEFAULT_DRC_CONFIG, type DrcConfig } from '../core/drc';
 import type { DrcError } from '../types';
 import { UnitConverter } from '../core/format';
-import { dedupePoints, referenceBbox } from '../core/reference';
+import { dedupePoints, hiddenLayerNames, referenceBbox, referenceIndex, visibleReferences } from '../core/reference';
 import {
   showMessageModal as showMessageModalImpl,
   showDuplicateModal as showDuplicateModalImpl,
@@ -215,14 +215,13 @@ export class App {
       state.snapRadius / state.zoom,
       undefined,
       this.tempRefPoint ?? undefined,
-      this.snappableReferences(state)
+      this.referenceSnapSource(state)
     );
   }
 
-  private snappableReferences(state: AppState): AppState['references'] {
-    if (!state.showReferences) return [];
-    const hidden = new Set(state.layers.filter((l) => !l.visible).map((l) => l.name));
-    return state.references.filter((r) => !hidden.has(r.layer));
+  private referenceSnapSource(state: AppState): ReferenceSnapSource | undefined {
+    if (!state.showReferences || state.references.length === 0) return undefined;
+    return { index: referenceIndex(state.references), hiddenLayers: hiddenLayerNames(state.layers) };
   }
 
   private getSelectionSnap(
@@ -252,7 +251,7 @@ export class App {
       effectiveGrid,
       state.snapRadius / state.zoom,
       this.tempRefPoint ?? undefined,
-      this.snappableReferences(state)
+      this.referenceSnapSource(state)
     );
   }
 
@@ -1305,7 +1304,13 @@ export class App {
       refsRow.style.display = pathCount > 0 ? 'flex' : 'none';
       refsLabel.textContent = `Import ${pathCount} open lines as reference lines`;
       const ignored = Object.entries(result.ignoredCounts)
-        .filter(([type]) => !(type === 'OPEN_PATHS' && refsInput.checked));
+        .map(([type, count]): [string, number] => {
+          if (!refsInput.checked) return [type, count];
+          if (type === 'OPEN_PATHS') return [type, 0];
+          if (type === 'DROPPED_DEGENERATE') return [type, count - (result.degenerateAsPaths ?? 0)];
+          return [type, count];
+        })
+        .filter(([, count]) => count > 0);
       note.textContent = ignored.length > 0
         ? 'Ignored: ' + ignored.map(([t, c]) => `${c} ${formatIgnoredType(t)}`).join(', ')
         : '';
@@ -1435,7 +1440,8 @@ export class App {
         markDirty();
         this.fitToContent();
 
-        const dropped = result.ignoredCounts['DROPPED_DEGENERATE'];
+        const dropped = (result.ignoredCounts['DROPPED_DEGENERATE'] ?? 0) -
+          (refsInput.checked ? result.degenerateAsPaths ?? 0 : 0);
         let msg = `Imported ${polygonsToImport.length} shapes` +
           (annotationsToImport.length > 0 ? ` and ${annotationsToImport.length} text notes` : '') +
           (referencesToImport.length > 0 ? ` and ${referencesToImport.length} reference lines` : '') +
@@ -1517,10 +1523,16 @@ export class App {
     for (const a of state.annotations) {
       expandBbox(a.origin.x, a.origin.y);
     }
-    for (const r of state.references) {
+    for (const r of visibleReferences(state)) {
       const bb = referenceBbox(r);
       expandBbox(bb.minX, bb.minY);
       expandBbox(bb.maxX, bb.maxY);
+    }
+    // Only hidden reference lines: there is nothing to fit.
+    if (minX === Infinity) {
+      this.setDefaultEmptyView();
+      this.requestRender();
+      return;
     }
 
     const contentW = maxX - minX || 1;

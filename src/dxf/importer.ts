@@ -41,8 +41,10 @@ export interface ImportResult {
   annotations?: Annotation[];
   /** Geometry before line chaining, kept so it can be rebuilt with another gap tolerance. */
   source?: ImportSource;
-  /** Chains left open, offered as reference lines. */
+  /** Lines that form no shape (open chains and degenerate outlines), offered as reference lines. */
   openPaths?: OpenPath[];
+  /** How many of the dropped degenerate shapes are kept in openPaths. */
+  degenerateAsPaths?: number;
 }
 
 export interface ImportSource {
@@ -575,7 +577,24 @@ export function buildImportResult(
     }
   }
 
-  const { polygons: normalized, droppedCount } = normalizeAllWithStats(allPolygons);
+  const { polygons: normalized, droppedCount, dropped } = normalizeAllWithStats(allPolygons);
+
+  // Keep the outlines that cannot become shapes visible as reference lines.
+  const addOutline = (ring: Ring, layer: string): boolean => {
+    const points = dedupePoints(ring.length > 2 ? [...ring, ring[0]] : ring);
+    if (points.length < 2) return false;
+    openPaths.push({ layer, points });
+    return true;
+  };
+  let degenerateAsPaths = 0;
+  for (const poly of dropped) {
+    const added = [poly.outer, ...poly.holes].map((ring) => addOutline(ring, poly.layer));
+    if (added.includes(true)) degenerateAsPaths++;
+  }
+  // Closed rings with fewer than 3 points never reach the shape builder.
+  for (const { ring, layer } of allRings) {
+    if (ring.length < 3) addOutline(ring, layer);
+  }
   const ignoredCounts: Record<string, number> = {};
   if (droppedCount > 0) {
     ignoredCounts['DROPPED_DEGENERATE'] = droppedCount;
@@ -589,6 +608,7 @@ export function buildImportResult(
     layers: importedLayers,
     ignoredCounts,
     openPaths: options.strokeOpenPaths ? [] : openPaths,
+    degenerateAsPaths: options.strokeOpenPaths ? 0 : degenerateAsPaths,
     unitName: options.unitName ?? 'mm',
     scale: options.scale ?? 1000,
     source: segments.length > 0 ? { segments, closedRings, rawLayers, options } : undefined,
@@ -609,6 +629,7 @@ export function rechainImport(result: ImportResult, gapToleranceUm: number): Imp
     polygons: rebuilt.polygons,
     layers: rebuilt.layers,
     openPaths: rebuilt.openPaths,
+    degenerateAsPaths: rebuilt.degenerateAsPaths,
     ignoredCounts: { ...skipped, ...rebuilt.ignoredCounts },
   };
 }

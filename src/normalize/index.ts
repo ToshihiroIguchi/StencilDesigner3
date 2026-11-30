@@ -136,21 +136,23 @@ export function normalize(polygon: Polygon): Polygon {
 export interface NormalizeAllStats {
   polygons: Polygon[];
   droppedCount: number;
+  /** Input polygons that could not be normalized. */
+  dropped: Polygon[];
 }
 
 /** Normalize all polygons in a list with statistics on dropped degenerate shapes. */
 export function normalizeAllWithStats(polygons: Polygon[]): NormalizeAllStats {
   const result: Polygon[] = [];
-  let droppedCount = 0;
+  const dropped: Polygon[] = [];
   for (const poly of polygons) {
     try {
       result.push(normalize(poly));
     } catch (e) {
-      droppedCount++;
+      dropped.push(poly);
       console.warn(`normalizeAll: dropped polygon ${poly.id} (layer="${poly.layer}"): ${e}`);
     }
   }
-  return { polygons: result, droppedCount };
+  return { polygons: result, droppedCount: dropped.length, dropped };
 }
 
 /** Normalize all polygons in a list. Filters out degenerate ones. */

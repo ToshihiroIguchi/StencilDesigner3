@@ -50,6 +50,38 @@ test('open lines are imported as reference lines that persist and can be removed
   expect(await counts(page)).toEqual({ shapes: 0, references: 1 });
 });
 
+test('the canvas follows the visibility of reference lines', async ({ page }) => {
+  await boot(page);
+  await openImportDialog(page);
+  await page.locator('#dxf-import-ok').click();
+  await expect(page.locator('#reference-panel')).toBeVisible();
+
+  const start = await page.evaluate(() => (window as any).__app.history.state.references[0].points[0]);
+  // Pixels across the leg that starts at that point.
+  const pixels = () => page.evaluate(async (point) => {
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const s = (window as any).__app.history.state;
+    const canvas = document.getElementById('main-canvas') as HTMLCanvasElement;
+    const scale = canvas.width / canvas.clientWidth;
+    const x = Math.round((point.x * s.zoom + s.panX + 20) * scale);
+    const y = Math.round((point.y * s.zoom + s.panY) * scale);
+    return Array.from(canvas.getContext('2d')!.getImageData(x, y - 3, 1, 7).data);
+  }, start);
+  // Edge may switch the canvas to software rendering after a read, shifting colours slightly.
+  const differ = (a: number[], b: number[]) => a.some((v, i) => Math.abs(v - b[i]) > 8);
+  const shown = await pixels();
+
+  await page.locator('#reference-show').uncheck();
+  const hidden = await pixels();
+  expect(differ(hidden, shown)).toBe(true);
+
+  await page.locator('#reference-show').check();
+  expect(differ(await pixels(), shown)).toBe(false);
+
+  await page.locator('#btn-reference-remove').click();
+  expect(differ(await pixels(), hidden)).toBe(false);
+});
+
 test('unchecking the option leaves nothing to import from an open-line drawing', async ({ page }) => {
   await boot(page);
   await openImportDialog(page);

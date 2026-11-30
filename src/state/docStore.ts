@@ -1,5 +1,6 @@
-import type { AppState, Dimension, DimensionAnchor } from '../types';
-import { createDefaultState, defaultLayers, REGMARK_LAYER, DIMENSIONS_LAYER } from '../types';
+import { dedupePoints } from '../core/reference';
+import type { AppState, Dimension, DimensionAnchor, ReferenceLine } from '../types';
+import { createDefaultState, defaultLayers, REGMARK_LAYER, DIMENSIONS_LAYER, newId } from '../types';
 import { vertex } from '../core/vertex';
 import { normalizeAll } from '../normalize';
 import localforage from 'localforage';
@@ -207,6 +208,21 @@ export async function saveDocAndStop(id: string, state: AppState): Promise<void>
 
 // ── Schema migration (handles JSON files imported from disk as well) ──────────
 
+/** Imported files are untrusted: keeps only usable lines with integer coordinates. */
+function sanitizeReferences(raw: unknown): ReferenceLine[] {
+  if (!Array.isArray(raw)) return [];
+  const result: ReferenceLine[] = [];
+  for (const line of raw as Array<Partial<ReferenceLine> | null>) {
+    if (!line || !Array.isArray(line.points)) continue;
+    const points = dedupePoints(line.points
+      .filter((p) => p && Number.isFinite(p.x) && Number.isFinite(p.y))
+      .map((p) => ({ x: Math.round(p.x), y: Math.round(p.y) })));
+    if (points.length < 2) continue;
+    result.push({ id: line.id || newId(), layer: line.layer ?? '0', points });
+  }
+  return result;
+}
+
 function migrateState(s: Partial<AppState>): AppState {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const v = (s as any).schemaVersion ?? 1;
@@ -298,7 +314,7 @@ function migrateState(s: Partial<AppState>): AppState {
     dimensions: (state as any).dimensions ?? [],
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     annotations: (state as any).annotations ?? [],
-    references: (state.references ?? []).filter((r) => (r.points?.length ?? 0) >= 2),
+    references: sanitizeReferences(state.references),
     showReferences: state.showReferences ?? true,
   };
 

@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { buildImportResult, rechainImport } from '../../src/dxf/importer';
 import { exportDxf } from '../../src/dxf/exporter';
 import { findSnap, findSelectionSnap } from '../../src/core/snap';
+import { ReferenceIndex } from '../../src/core/reference';
 import {
   ImportBatchCommand, DeleteLayerCommand, RenameLayerCommand, RemoveReferencesCommand,
 } from '../../src/state/commands';
@@ -42,7 +43,7 @@ describe('open paths of an import', () => {
 });
 
 describe('snapping to reference lines', () => {
-  const refs = [line('r')];
+  const refs = { index: new ReferenceIndex([line('r')]), hiddenLayers: new Set<string>() };
 
   it.each([
     ['vertex', { x: 9_990, y: 20 }, { x: 10_000, y: 0 }],
