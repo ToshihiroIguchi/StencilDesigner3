@@ -6,7 +6,8 @@ import { UnitConverter } from '../core/format';
 import { resolveDimension } from '../core/dimension-resolve';
 import { polygonBbox } from '../core/geometry';
 import { referenceBbox, type Bbox } from '../core/reference';
-import { ARROW_HALF_ANGLE, layoutDimension, type DimLabel, type DimStyle } from '../core/dimension-layout';
+import { ARROW_HALF_ANGLE, layoutDimension, type DimLabel, type DimLayout, type DimStyle } from '../core/dimension-layout';
+import { arrangeDimLabels } from '../core/dimension-labels';
 import { layoutAnnotation } from '../core/annotation-layout';
 import { CENTERLINE_PATTERN, LINETYPE_PATTERN, dashPattern, displayColor, isLayerShown } from '../core/plot-style';
 
@@ -44,6 +45,10 @@ const COLORS = {
 const RULER_SIZE = 24; // pixels
 const CULL_MARGIN_PX = 10; // covers stroke widths and vertex handles
 const REFERENCE_ALPHA = 0.55;
+
+/** Space around the text of a dimension label, in screen pixels. */
+const DIM_LABEL_PAD_X = 3;
+const DIM_LABEL_PAD_Y = 2;
 
 /** Dimension decoration sizes in screen pixels. */
 const DIM_STYLE_PX: DimStyle = {
@@ -884,31 +889,48 @@ export class CanvasRenderer {
     unit: 'mm' | 'um',
     vt: ViewTransform,
   ): void {
+    const items: { layout: DimLayout; color: string; frozen: boolean }[] = [];
     for (const dim of dimensions) {
       if (!isLayerShown(layerMap, dim.layer)) continue;
       const layer = layerMap.get(dim.layer);
       const selected = selectedIds.has(dim.id);
       const { p1, p2, frozen } = resolveDimension(dim, shapes);
       const baseColor = selected ? COLORS.shapeSelected : displayColor(layer?.color ?? '#888888', this.isDark);
-      const color = frozen ? '#7a7a8a' : baseColor;
-      this.drawOneDimension(dim.kind, p1, p2, dim.offset, color, unit, vt, frozen, shapes);
+      items.push({
+        layout: this.layoutOnScreen(dim.kind, p1, p2, dim.offset, shapes, unit, vt),
+        color: frozen ? '#7a7a8a' : baseColor,
+        frozen,
+      });
+    }
+
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.font = `${DIM_STYLE_PX.textHeight}px monospace`;
+    arrangeDimLabels(items.map((i) => i.layout), {
+      width: (text) => (ctx.measureText(text).width + 2 * DIM_LABEL_PAD_X) / vt.zoom,
+      height: (DIM_STYLE_PX.textHeight + 2 * DIM_LABEL_PAD_Y) / vt.zoom,
+      gap: DIM_STYLE_PX.extOver / vt.zoom,
+    });
+    ctx.restore();
+
+    // Labels go on top, so that no later dimension line crosses them out.
+    for (const item of items) this.drawDimLines(item.layout, item.color, item.frozen, vt);
+    for (const item of items) {
+      if (item.layout.label) this.drawDimLabel(item.layout.label, item.color, vt);
     }
   }
 
-  private drawOneDimension(
+  private layoutOnScreen(
     kind: Dimension['kind'],
     p1: Point,
     p2: Point,
     offset: number,
-    color: string,
+    shapes: Polygon[],
     unit: 'mm' | 'um',
     vt: ViewTransform,
-    frozen = false,
-    shapes: Polygon[] = [],
-  ): void {
-    const ctx = this.ctx;
+  ): DimLayout {
     const toWorld = (px: number) => px / vt.zoom;
-    const layout = layoutDimension(kind, p1, p2, offset, shapes, unit, {
+    return layoutDimension(kind, p1, p2, offset, shapes, unit, {
       arrowLen: toWorld(DIM_STYLE_PX.arrowLen),
       arrowHalfAngle: DIM_STYLE_PX.arrowHalfAngle,
       extGap: toWorld(DIM_STYLE_PX.extGap),
@@ -916,10 +938,12 @@ export class CanvasRenderer {
       textGap: toWorld(DIM_STYLE_PX.textGap),
       textHeight: toWorld(DIM_STYLE_PX.textHeight),
     });
+  }
 
+  private drawDimLines(layout: DimLayout, color: string, frozen: boolean, vt: ViewTransform): void {
+    const ctx = this.ctx;
     ctx.save();
     ctx.strokeStyle = color;
-    ctx.fillStyle = color;
     ctx.lineWidth = frozen ? 0.6 : 0.8;
     ctx.setLineDash(layout.dashed ? dashPattern(CENTERLINE_PATTERN) : []);
     ctx.beginPath();
@@ -930,7 +954,6 @@ export class CanvasRenderer {
       ctx.lineTo(cb.x, cb.y);
     }
     ctx.stroke();
-    if (layout.label) this.drawDimLabel(layout.label, color, vt);
     ctx.restore();
   }
 
@@ -942,9 +965,8 @@ export class CanvasRenderer {
     ctx.rotate((-label.rotation * Math.PI) / 180);
     ctx.font = `${DIM_STYLE_PX.textHeight}px monospace`;
     const tw = ctx.measureText(label.text).width;
-    const padX = 3, padY = 2;
     ctx.fillStyle = this.isDark ? 'rgba(30,30,46,0.85)' : 'rgba(245,245,240,0.85)';
-    ctx.fillRect(-tw / 2 - padX, -7 - padY, tw + padX * 2, 14 + padY * 2);
+    ctx.fillRect(-tw / 2 - DIM_LABEL_PAD_X, -7 - DIM_LABEL_PAD_Y, tw + DIM_LABEL_PAD_X * 2, 14 + DIM_LABEL_PAD_Y * 2);
     ctx.fillStyle = color;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
@@ -953,6 +975,21 @@ export class CanvasRenderer {
   }
 
   // ─── In-progress drafts ────────────────────────────────────────────────────
+
+  private drawDraftDimension(
+    kind: Dimension['kind'],
+    p1: Point,
+    p2: Point,
+    offset: number,
+    color: string,
+    unit: 'mm' | 'um',
+    vt: ViewTransform,
+    shapes: Polygon[],
+  ): void {
+    const layout = this.layoutOnScreen(kind, p1, p2, offset, shapes, unit, vt);
+    this.drawDimLines(layout, color, false, vt);
+    if (layout.label) this.drawDimLabel(layout.label, color, vt);
+  }
 
   private drawDimDraft(draft: DimDraft, shapes: Polygon[], unit: 'mm' | 'um', vt: ViewTransform): void {
     const ctx = this.ctx;
@@ -973,7 +1010,7 @@ export class CanvasRenderer {
 
     if (draft.kind === 'centerline' || draft.kind === 'arrow') {
       ctx.restore();
-      this.drawOneDimension(draft.kind, draft.p1, draft.p2, 0, 'rgba(100,200,100,0.7)', unit, vt, false, shapes);
+      this.drawDraftDimension(draft.kind, draft.p1, draft.p2, 0, 'rgba(100,200,100,0.7)', unit, vt, shapes);
       return;
     }
 
@@ -985,7 +1022,7 @@ export class CanvasRenderer {
     ctx.strokeStyle = 'rgba(100,200,100,0.7)';
     ctx.fillStyle = 'rgba(100,200,100,0.7)';
     ctx.lineWidth = 1.2;
-    this.drawOneDimension(draft.kind, draft.p1, draft.p2, draft.offset, 'rgba(100,200,100,0.7)', unit, vt, false, shapes);
+    this.drawDraftDimension(draft.kind, draft.p1, draft.p2, draft.offset, 'rgba(100,200,100,0.7)', unit, vt, shapes);
     ctx.restore();
   }
 

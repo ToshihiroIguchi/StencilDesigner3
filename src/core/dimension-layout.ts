@@ -26,6 +26,8 @@ export interface DimLabel {
   center: LayoutPoint;
   /** Degrees, counter-clockwise as seen on the page. */
   rotation: 0 | 90;
+  /** Ends of the dimension line the label belongs to. */
+  line: [LayoutPoint, LayoutPoint];
 }
 
 export interface DimLayout {
@@ -139,6 +141,7 @@ export function layoutDimension(
       text: UnitConverter.formatOutput(Math.abs(p2[along] - p1[along]), unit, true),
       center: at((p1[along] + p2[along]) / 2, offset + distance * textDir),
       rotation: horizontal ? 0 : 90,
+      line: [e1, e2],
     },
   };
 }

@@ -3,6 +3,7 @@ import type { AppState, Polygon, Dimension, Layer, Ring, Annotation } from '../t
 import { UnitConverter } from '../core/format';
 import { resolveDimension } from '../core/dimension-resolve';
 import { ARROW_HALF_ANGLE, dimensionLineEnds, layoutDimension, type DimLabel, type DimStyle } from '../core/dimension-layout';
+import { arrangeDimLabels, type LabelBox } from '../core/dimension-labels';
 import { layoutAnnotation } from '../core/annotation-layout';
 import {
   CENTERLINE_PATTERN, LINETYPE_PATTERN, dashPattern, fillTint, isLayerShown, paperColor, type ColorMode,
@@ -216,6 +217,7 @@ export function summarizeApertures(shapes: Polygon[], layers: Layer[]): Aperture
 interface FrameInfo {
   pdf: jsPDF;
   pageW: number; pageH: number;
+  orientation: Orientation;
   scale: number;
   offsetX: number; offsetY: number;
   bbox: BBox;
@@ -240,7 +242,7 @@ function setupFrame(pdf: jsPDF, bbox: BBox, fontName: string, mode: ColorMode): 
     pdf,
     pageW: orientation === 'portrait' ? A4_W : A4_H,
     pageH: orientation === 'portrait' ? A4_H : A4_W,
-    scale, offsetX, offsetY, bbox, fontName, mode,
+    orientation, scale, offsetX, offsetY, bbox, fontName, mode,
     ink: (color) => paperColor(color, mode),
   };
 }
@@ -285,6 +287,7 @@ function drawShapes(f: FrameInfo, shapes: Polygon[], layers: Layer[]): void {
 const DIM_FONT_MM = 3.175; // 12px @ 96 dpi = 3.175 mm, matches canvas renderer
 const DIM_FONT_PT = DIM_FONT_MM * (72 / 25.4); // Convert mm to points (approx 8.5 pt)
 const DIM_LABEL_PAD = 0.6;
+const DIM_LABEL_H = DIM_FONT_MM * 0.9 + DIM_LABEL_PAD * 2;
 /** Distance from the middle of a line of text to its baseline, as a multiple of the font size. */
 const BASELINE_FROM_MIDDLE = 0.35;
 /** Dimension decoration sizes in mm on paper. */
@@ -313,7 +316,7 @@ function drawDimLabelPdf(f: FrameInfo, label: DimLabel, color: string): void {
   pdf.setFont(f.fontName, 'normal');
   const textW = pdf.getTextWidth(label.text);
   const w = textW + DIM_LABEL_PAD * 2;
-  const h = DIM_FONT_MM * 0.9 + DIM_LABEL_PAD * 2;
+  const h = DIM_LABEL_H;
   const vertical = label.rotation === 90;
   const boxW = vertical ? h : w;
   const boxH = vertical ? w : h;
@@ -328,6 +331,13 @@ function drawDimLabelPdf(f: FrameInfo, label: DimLabel, color: string): void {
   }
 }
 
+/** Whether a box in world µm lies inside the drawing area of the page. */
+function isOnPage(f: FrameInfo, box: LabelBox): boolean {
+  const area = drawingArea(f.orientation);
+  return wx(box.minX, f) >= area.x && wx(box.maxX, f) <= area.x + area.w
+    && wy(box.minY, f) >= area.y && wy(box.maxY, f) <= area.y + area.h;
+}
+
 function drawDimensions(
   f: FrameInfo,
   dimensions: Dimension[],
@@ -337,21 +347,38 @@ function drawDimensions(
 ): void {
   const layerMap = new Map(layers.map(l => [l.name, l]));
   const style = dimStyleForScale(f.scale);
-  for (const d of dimensions) {
-    if (!isLayerShown(layerMap, d.layer)) continue;
+  const items = dimensions.filter(d => isLayerShown(layerMap, d.layer)).map(d => {
     const { p1, p2, frozen } = resolveDimension(d, shapes);
-    const color = f.ink(frozen ? '#888888' : (layerMap.get(d.layer)?.color ?? '#888888'));
-    const layout = layoutDimension(d.kind, p1, p2, d.offset, shapes, unit, style);
+    return {
+      layout: layoutDimension(d.kind, p1, p2, d.offset, shapes, unit, style),
+      color: f.ink(frozen ? '#888888' : (layerMap.get(d.layer)?.color ?? '#888888')),
+      frozen,
+    };
+  });
 
+  const toWorld = (mm: number) => (mm * 1000) / f.scale;
+  f.pdf.setFontSize(DIM_FONT_PT);
+  f.pdf.setFont(f.fontName, 'normal');
+  arrangeDimLabels(items.map(i => i.layout), {
+    width: (text) => toWorld(f.pdf.getTextWidth(text) + DIM_LABEL_PAD * 2),
+    height: toWorld(DIM_LABEL_H),
+    gap: style.extOver,
+    accepts: (box) => isOnPage(f, box),
+  });
+
+  for (const { layout, color, frozen } of items) {
     f.pdf.setDrawColor(color);
     f.pdf.setLineWidth(frozen ? 0.08 : 0.1);
     f.pdf.setLineDashPattern(layout.dashed ? dashPattern(CENTERLINE_PATTERN, DASH_PX_TO_MM) : [], 0);
     for (const [a, b] of layout.segments) {
       f.pdf.line(wx(a.x, f), wy(a.y, f), wx(b.x, f), wy(b.y, f));
     }
-    if (layout.label) drawDimLabelPdf(f, layout.label, color);
   }
   f.pdf.setLineDashPattern([], 0);
+  // Labels go on top, so that no later dimension line crosses them out.
+  for (const { layout, color } of items) {
+    if (layout.label) drawDimLabelPdf(f, layout.label, color);
+  }
 }
 
 function drawAnnotations(f: FrameInfo, annotations: Annotation[], layers: Layer[]): void {
