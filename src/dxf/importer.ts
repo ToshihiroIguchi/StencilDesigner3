@@ -726,7 +726,7 @@ export function buildImportResult(
       visible,
       locked: !!rl.locked,
       plot: rl.plot !== false,
-      isAperture: name === 'REGMARK' || name.toUpperCase().includes('PASTE') || name.toUpperCase().includes('PAD'),
+      isAperture: rl.isAperture ?? (name === 'REGMARK' || name.toUpperCase().includes('PASTE') || name.toUpperCase().includes('PAD')),
     };
   });
 
@@ -923,12 +923,8 @@ export async function importDxf(dxfText: string, options: BuildImportOptions = {
 
       case 'MTEXT':
       case 'TEXT': {
-        // Dimension labels written by the exporter (MTEXT, attachment 5 = Middle Center, on the
-        // DIMENSIONS layer) are regenerated from dimension objects, so they are not imported
-        // as free annotations. Annotations use attachment 1 (Top Left).
-        if (ent.type === 'MTEXT' && lyrName === 'DIMENSIONS' && ent.attachmentPoint === 5) {
-          break;
-        }
+        // Dimension labels written by the exporter (MTEXT on the DIMENSIONS layer) come back as
+        // notes, so the values stay visible next to the reference lines that replace the dimensions.
         let posSrc = ent.type === 'MTEXT' ? ent.position : ent.startPoint;
         const align = ent.type === 'MTEXT'
           ? mtextAlignment(ent.attachmentPoint)

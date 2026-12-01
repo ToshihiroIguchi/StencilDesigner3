@@ -7,6 +7,8 @@ import { markDirty } from '../state/docStore';
 
 export class CutTool extends BaseTool {
   private p1: Point | null = null;
+  /** True after a click without drag: the next click sets the end of the line. */
+  private armed = false;
 
   private static readonly ANGLE_SNAP_DEG = 15;
 
@@ -16,9 +18,11 @@ export class CutTool extends BaseTool {
 
   onMouseDown(worldPt: Point, _canvasPt: Point, _shift: boolean, _state: AppState): void {
     const snap = this.ctx.getSnap(worldPt);
-    this.p1 = snap.point;
+    if (!this.armed) {
+      this.p1 = snap.point;
+      this.draft = null;
+    }
     this.snap = snap;
-    this.draft = null;
     this.ctx.requestRender();
   }
 
@@ -44,7 +48,10 @@ export class CutTool extends BaseTool {
       : snap.point;
 
     if (p2.x === this.p1.x && p2.y === this.p1.y) {
-      this.reset();
+      // A click without drag fixes the start; a second click on the same point cancels.
+      if (this.armed) this.reset();
+      else this.armed = true;
+      this.ctx.requestRender();
       return;
     }
 
@@ -61,6 +68,7 @@ export class CutTool extends BaseTool {
 
   private reset(): void {
     this.p1 = null;
+    this.armed = false;
     this.draft = null;
     this.snap = null;
   }

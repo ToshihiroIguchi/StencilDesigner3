@@ -80,7 +80,7 @@ src/
     base.ts         — BaseTool abstract class & ToolContext
     select.ts       — Selection and move with proximity snap guidelines
     rect.ts         — Rectangle drawing and numeric placement
-    circle.ts       — Circle drawing (64-gon approximation)
+    circle.ts       — Circle drawing (polygon approximation)
     polygon.ts      — Free polygon drawing
     fillet.ts       — Fillet corner rounding tool
     text.ts         — Text-to-polygon placement tool

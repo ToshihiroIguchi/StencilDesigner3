@@ -11,18 +11,22 @@ const TOGGLE_CODES = new Set(['L', 'l', 'O', 'o', 'K', 'k']);
 
 export function decodeMtext(raw: string): string {
   let out = '';
+  // Literal text is scanned for %% codes; text produced by \U+XXXX is not.
+  let lit = '';
+  const flush = () => { out += decodePercentCodes(lit); lit = ''; };
   for (let i = 0; i < raw.length; i++) {
     const ch = raw[i];
     if (ch === '{' || ch === '}') continue; // formatting group delimiters
-    if (ch !== '\\') { out += ch; continue; }
+    if (ch !== '\\') { lit += ch; continue; }
     const next = raw[i + 1];
     if (next === undefined) break;
-    if (next === 'P' || next === 'X') { out += '\n'; i++; }
-    else if (next === '\\' || next === '{' || next === '}') { out += next; i++; }
-    else if (next === '~') { out += ' '; i++; }
+    if (next === 'P' || next === 'X') { lit += '\n'; i++; }
+    else if (next === '\\' || next === '{' || next === '}') { lit += next; i++; }
+    else if (next === '~') { lit += ' '; i++; }
     else if ((next === 'U' || next === 'u') && raw[i + 2] === '+') {
       const hex = raw.slice(i + 3, i + 7);
       if (/^[0-9a-fA-F]{4}$/.test(hex)) {
+        flush();
         out += String.fromCharCode(parseInt(hex, 16));
         i += 6;
       } else {
@@ -33,18 +37,19 @@ export function decodeMtext(raw: string): string {
       const param = end < 0 ? raw.slice(i + 2) : raw.slice(i + 2, end);
       if (next === 'S') {
         // Stacked text "num/den", "num^den" or "num#den" -> "num/den" / "num den"
-        out += param.replace(/[/#]/g, '/').replace(/\^/g, ' ');
+        lit += param.replace(/[/#]/g, '/').replace(/\^/g, ' ');
       }
       i = end < 0 ? raw.length : end;
     } else if (TOGGLE_CODES.has(next)) {
       i++;
     } else {
       // Unknown escape: keep the escaped character literally
-      out += next;
+      lit += next;
       i++;
     }
   }
-  return decodePercentCodes(out);
+  flush();
+  return out;
 }
 
 /** Decodes the \U+XXXX escapes that pre-R2007 files use for characters outside their code page. */

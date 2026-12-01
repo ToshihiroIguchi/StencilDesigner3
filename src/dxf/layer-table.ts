@@ -15,6 +15,8 @@ export interface DxfLayerRecord {
   lineType?: string;
   plot?: boolean;
   lineweight?: number;
+  /** Set when the file was written by this app with the layer marked as an aperture layer. */
+  isAperture?: boolean;
 }
 
 /** Yields [group code, trimmed value] pairs without splitting the whole file into lines. */
@@ -71,8 +73,13 @@ export function parseDxfLayerTable(text: string): DxfLayerRecord[] {
       case 290: current.plot = Number.parseInt(value, 10) !== 0; break;
       case 370: current.lineweight = Number.parseInt(value, 10); break;
       case 420: current.trueColor = Number.parseInt(value, 10); break;
+      case 1000: if (value === 'APERTURE') current.isAperture = true; break;
     }
   }
   flush();
+  // A file written by this app states the flag for every layer; others rely on name heuristics.
+  if (/^STENCILDESIGNER3\s*$/m.test(text)) {
+    for (const r of records) r.isAperture = r.isAperture ?? false;
+  }
   return records;
 }
