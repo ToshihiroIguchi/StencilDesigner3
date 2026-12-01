@@ -344,15 +344,27 @@ function connectingDirNearlyParallel(a1: Point, a2: Point, b1: Point, b2: Point)
   return cosA > 0.7 || cosB > 0.7;
 }
 
+/** Squared distance between the bboxes of two segments, a lower bound of their distance. */
+function segmentBoxGapSq(a1: Point, a2: Point, b1: Point, b2: Point): number {
+  const gap = (p: number, q: number, r: number, s: number) =>
+    Math.max(0, Math.min(r, s) - Math.max(p, q), Math.min(p, q) - Math.max(r, s));
+  const dx = gap(a1.x, a2.x, b1.x, b2.x);
+  const dy = gap(a1.y, a2.y, b1.y, b2.y);
+  return dx * dx + dy * dy;
+}
+
 /**
  * Narrowest passage width of a polygon (min distance between non-adjacent edges).
+ * Only widths below `limit` are searched for; when there is none, `width` is
+ * `limit` and `loc` is meaningless.
  */
-export function polygonNarrowestPassage(poly: Polygon): { width: number; loc: Point } {
+export function polygonNarrowestPassage(poly: Polygon, limit = Infinity): { width: number; loc: Point } {
   const rings = [poly.outer, ...poly.holes];
-  let minSq = Infinity;
+  let minSq = limit * limit;
   let bestLoc: Point = poly.outer[0];
 
   const consider = (a1: Point, a2: Point, b1: Point, b2: Point): void => {
+    if (segmentBoxGapSq(a1, a2, b1, b2) > minSq) return;
     const dsq = segmentMinDistanceSq(a1, a2, b1, b2);
     if (dsq < minSq && !connectingDirNearlyParallel(a1, a2, b1, b2)) {
       minSq = dsq;

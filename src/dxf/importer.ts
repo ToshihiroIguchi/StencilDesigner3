@@ -5,6 +5,7 @@ import { decodeMtext, decodePercentCodes, decodeUnicodeEscapes, estimateTextExte
 import { newId } from '../types';
 import { normalizeAllWithStats, bbox, pointInRing, hasSelfIntersection } from '../normalize';
 import { dist } from '../core/geometry';
+import { BoxIndex } from '../core/box-index';
 import { vertex } from '../core/vertex';
 import { aciToHex, rgbIntToHex } from './aci';
 import { parseDxfLayerTable } from './layer-table';
@@ -380,6 +381,30 @@ function ringsAreDuplicate(r1: Ring, r2: Ring): boolean {
   return matchReverse;
 }
 
+/** Keeps the first of every group of duplicate rings, in the original order. */
+function removeDuplicateRings(rings: Ring[]): Ring[] {
+  const kept: Ring[] = [];
+  // Duplicates have the same vertex count and bbox corners at most 1 µm apart.
+  const byCorner = new Map<string, Ring[]>();
+  for (const ring of rings) {
+    const { minX, minY } = bbox(ring);
+    let duplicate = false;
+    for (let dx = -1; dx <= 1 && !duplicate; dx++) {
+      for (let dy = -1; dy <= 1 && !duplicate; dy++) {
+        const near = byCorner.get(`${ring.length},${minX + dx},${minY + dy}`);
+        duplicate = !!near?.some((existing) => ringsAreDuplicate(existing, ring));
+      }
+    }
+    if (duplicate) continue;
+    kept.push(ring);
+    const key = `${ring.length},${minX},${minY}`;
+    const bucket = byCorner.get(key);
+    if (bucket) bucket.push(ring);
+    else byCorner.set(key, [ring]);
+  }
+  return kept;
+}
+
 /**
  * Classify a flat list of rings into Polygons with correct outer/hole nesting.
  * Deduplicates identical rings to avoid hole-cancellation and repairs self-intersections.
@@ -399,12 +424,7 @@ function classifyAndBuildPolygons(allRings: Array<{ ring: Ring; layer: string }>
 
   for (const [layer, rawRings] of byLayer) {
     // Deduplicate identical rings to prevent duplicate CAD lines from cancelling outer rings
-    const rings: Ring[] = [];
-    for (const r of rawRings) {
-      if (!rings.some((existing) => ringsAreDuplicate(existing, r))) {
-        rings.push(r);
-      }
-    }
+    const rings = removeDuplicateRings(rawRings);
 
     const n = rings.length;
     if (n === 1) {
@@ -412,33 +432,26 @@ function classifyAndBuildPolygons(allRings: Array<{ ring: Ring; layer: string }>
       continue;
     }
 
-    const bboxes = rings.map((r) => bbox(r));
+    // Nesting depth: the number of other rings that contain ring[i][0]
+    const index = new BoxIndex(rings.map((r) => bbox(r)));
+    const containers = rings.map((ring, i) => {
+      const { x, y } = ring[0];
+      return index.query({ minX: x, minY: y, maxX: x, maxY: y })
+        .filter((j) => j !== i && pointInRing(ring[0], rings[j]));
+    });
+    const depths = containers.map((c) => c.length);
 
-    // Compute nesting depth: test if ring[i][0] lies inside rings[j]
-    const depths = new Array<number>(n).fill(0);
-    for (let i = 0; i < n; i++) {
-      const testPt = rings[i][0];
-      for (let j = 0; j < n; j++) {
-        if (i === j) continue;
-        const bb = bboxes[j];
-        if (testPt.x < bb.minX || testPt.x > bb.maxX ||
-            testPt.y < bb.minY || testPt.y > bb.maxY) continue;
-        if (pointInRing(testPt, rings[j])) depths[i]++;
+    // Even depth = outer, odd depth = hole of every containing ring one level up
+    const holes: Ring[][] = rings.map(() => []);
+    for (let hi = 0; hi < n; hi++) {
+      if (depths[hi] % 2 === 0) continue;
+      for (const oi of containers[hi]) {
+        if (depths[oi] === depths[hi] - 1) holes[oi].push(rings[hi]);
       }
     }
-
-    // Even depth = outer, odd depth = hole
     for (let oi = 0; oi < n; oi++) {
       if (depths[oi] % 2 !== 0) continue;
-
-      const holes: Ring[] = [];
-      for (let hi = 0; hi < n; hi++) {
-        if (depths[hi] !== depths[oi] + 1) continue;
-        if (pointInRing(rings[hi][0], rings[oi])) {
-          holes.push(rings[hi]);
-        }
-      }
-      polygons.push({ id: newId(), outer: rings[oi], holes, layer });
+      polygons.push({ id: newId(), outer: rings[oi], holes: holes[oi], layer });
     }
   }
 

@@ -50,6 +50,7 @@ src/
     selection.ts    — Hit testing and snap point finding
     reference.ts    — Reference line (underlay) helpers
     transform.ts    — move/resize/copy/delete/array
+    box-index.ts    — Spatial index over bounding boxes (ring nesting, DRC spacing)
     boolean.ts      — union/difference via Clipper-lib
     fillet.ts       — fillet corner rounding
     cut.ts          — line-based polygon slicing
@@ -104,6 +105,9 @@ src/
     importer.ts     — DWG database → Polygon[] pipeline
     blocks.ts       — Affine transforms & recursive block expansion
     worker.ts       — Web Worker DWG decoding
+    session.ts      — Worker request handling (keeps the source geometry for rebuilds)
+    client.ts       — Main-thread side of the DWG worker
+    protocol.ts     — Messages between the main thread and the DWG worker
   pdf/
     exporter.ts     — Vector A4 / A3 review drawing via jsPDF
     artwork.ts      — 1:1 aperture artwork

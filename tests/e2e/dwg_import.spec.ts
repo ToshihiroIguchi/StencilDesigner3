@@ -119,6 +119,29 @@ test.describe('DWG import', () => {
     expect(errors).toEqual([]);
   });
 
+  test('example_2018.dwg: changing the gap tolerance rebuilds in the worker', async ({ page }) => {
+    test.setTimeout(60000);
+    const errors = collectErrors(page);
+    await gotoAndCloseModal(page);
+    await dropDwg(page, 'example_2018.dwg');
+    await expect(page.locator('#dxf-import-modal')).toBeVisible({ timeout: 30000 });
+
+    const layers = page.locator('#dxf-import-layers');
+    const before = await layers.innerText();
+    const gap = page.locator('#dxf-import-gap');
+    await gap.fill((await gap.getAttribute('max'))!);
+    await gap.dispatchEvent('change');
+    // Rebuilding with a wide gap takes several seconds in a loaded browser.
+    await expect(layers).not.toHaveText(before, { useInnerText: true, timeout: 30000 });
+
+    // Leaving an edited field by clicking OK starts another rebuild; one click suffices.
+    await gap.fill('0.5');
+    await page.locator('#dxf-import-ok').click();
+    await expect(page.locator('#dxf-import-modal')).toBeHidden({ timeout: 30000 });
+    await expect.poll(() => shapeCount(page)).toBeGreaterThan(0);
+    expect(errors).toEqual([]);
+  });
+
   test('Dynblocks.dwg: heavy file imports via worker without freezing the UI', async ({ page }) => {
     test.setTimeout(120000); // ~2.1 MB block-heavy DWG; slow WASM decode under parallel load
     await gotoAndCloseModal(page);
