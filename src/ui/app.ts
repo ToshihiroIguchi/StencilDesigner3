@@ -1134,7 +1134,8 @@ export class App {
     // Replaced whenever the gap tolerance changes.
     let result = parsed;
     // Open paths may still become shapes with a wider gap tolerance.
-    if (result.polygons.length === 0 && !result.openPaths?.length && !result.annotations?.length) {
+    if (result.polygons.length === 0 && !result.openPaths?.length && !result.annotations?.length
+      && !result.hiddenCount) {
       const ignored = Object.entries(result.ignoredCounts)
         .map(([k, n]) => `${k}: ${n}`)
         .join('\n');
@@ -1158,6 +1159,12 @@ export class App {
     const refsRow = document.getElementById('dxf-import-refs-row') as HTMLElement;
     const refsLabel = document.getElementById('dxf-import-refs-label') as HTMLElement;
     const selectedPaths = () => (refsInput.checked ? result.openPaths ?? [] : []);
+    const hiddenInput = document.getElementById('dxf-import-hidden') as HTMLInputElement;
+    const hiddenRow = document.getElementById('dxf-import-hidden-row') as HTMLElement;
+    const hiddenLabel = document.getElementById('dxf-import-hidden-label') as HTMLElement;
+    hiddenInput.checked = false;
+    hiddenRow.style.display = parsed.hiddenCount ? 'flex' : 'none';
+    hiddenLabel.textContent = `Also import hidden objects (${parsed.hiddenCount ?? 0})`;
 
     const detectedUnit = result.unitName ?? 'mm';
     const detectedScale = result.scale ?? 1000;
@@ -1330,16 +1337,17 @@ export class App {
       const entered = Number(gapInput.value);
       const gapMm = Number.isFinite(entered) ? Math.min(maxMm, Math.max(minMm, entered)) : minMm;
       gapInput.value = String(gapMm);
-      result = rechainImport(parsed, Math.round((gapMm * 1000) / getRatio()));
+      result = rechainImport(parsed, Math.round((gapMm * 1000) / getRatio()), hiddenInput.checked);
       refresh();
     };
 
     gapInput.value = String(DEFAULT_GAP_TOLERANCE_UM / 1000);
-    gapRow.style.display = parsed.source ? 'flex' : 'none';
-    gapHint.style.display = parsed.source ? '' : 'none';
+    gapRow.style.display = parsed.source?.segments.length ? 'flex' : 'none';
+    gapHint.style.display = parsed.source?.segments.length ? '' : 'none';
     gapInput.addEventListener('change', applyGapTolerance);
     refsInput.checked = true;
     refsInput.addEventListener('change', refresh);
+    hiddenInput.addEventListener('change', applyGapTolerance);
     unitSelect?.addEventListener('change', applyGapTolerance);
     refresh();
 
@@ -1351,6 +1359,7 @@ export class App {
         unitSelect?.removeEventListener('change', applyGapTolerance);
         gapInput.removeEventListener('change', applyGapTolerance);
         refsInput.removeEventListener('change', refresh);
+        hiddenInput.removeEventListener('change', applyGapTolerance);
         okBtn.disabled = false;
         cancelBtn.disabled = false;
         okBtn.removeEventListener('click', onOk);

@@ -30,7 +30,13 @@ type DxfEntity = any;
 export interface OpenPath {
   layer: string;
   points: Point[];
+  hidden?: boolean;
 }
+
+/** Source geometry; hidden items are only built when hidden objects are included. */
+export interface ImportSegment { seg: [Vertex, Vertex]; layer: string; hidden?: boolean; }
+export interface ImportRing { ring: Ring; layer: string; hidden?: boolean; }
+export type ImportAnnotation = Annotation & { hidden?: boolean };
 
 export interface ImportResult {
   polygons: Polygon[];
@@ -46,11 +52,13 @@ export interface ImportResult {
   openPaths?: OpenPath[];
   /** How many of the dropped degenerate shapes are kept in openPaths. */
   degenerateAsPaths?: number;
+  /** Number of objects the drawing hides, imported only on request. */
+  hiddenCount?: number;
 }
 
 export interface ImportSource {
-  segments: Array<{ seg: [Vertex, Vertex]; layer: string }>;
-  closedRings: Array<{ ring: Ring; layer: string }>;
+  segments: ImportSegment[];
+  closedRings: ImportRing[];
   rawLayers: RawLayer[];
   options: BuildImportOptions;
 }
@@ -159,6 +167,8 @@ export interface PlacedDxfEntity {
   matrix: Mat;
   /** Part of a dimension: shown, but never made into a shape. */
   referenceOnly?: boolean;
+  /** Set invisible in the drawing, directly or through the block that contains it. */
+  hidden?: boolean;
 }
 
 /**
@@ -170,21 +180,25 @@ export function flattenDxfEntities(
   entities: any[],
   blockMap: Record<string, { position?: { x: number; y: number }; entities?: any[] }>,
   skipped: Record<string, number> = {},
+  hiddenSkipped: Record<string, number> = {},
 ): PlacedDxfEntity[] {
   const out: PlacedDxfEntity[] = [];
   const skipPaperSpace = entities.some((e) => !e.inPaperSpace);
 
-  const skip = (reason: string) => { skipped[reason] = (skipped[reason] ?? 0) + 1; };
+  const skip = (reason: string, hidden: boolean) => {
+    const counts = hidden ? hiddenSkipped : skipped;
+    counts[reason] = (counts[reason] ?? 0) + 1;
+  };
   const findBlock = (name: unknown) => (typeof name === 'string'
     ? blockMap[name] ?? blockMap[name.toUpperCase()] ?? blockMap[name.toLowerCase()]
     : undefined);
 
   function recurse(
     ents: any[], matrix: Mat, visited: Set<string>, depth: number,
-    parentLayer?: string, referenceOnly = false,
+    parentLayer?: string, referenceOnly = false, parentHidden = false,
   ): void {
     if (depth > 16) {
-      skip('NESTED_TOO_DEEP');
+      skip('NESTED_TOO_DEEP', parentHidden);
       return;
     }
     for (const ent of ents) {
@@ -192,19 +206,21 @@ export function flattenDxfEntities(
       const effectiveLayer = (ent.layer === '0' || !ent.layer) && parentLayer ? parentLayer : (ent.layer ?? '0');
       const resolvedEnt = ent.layer !== effectiveLayer ? { ...ent, layer: effectiveLayer } : ent;
 
+      const hidden = parentHidden || ent.visible === false; // group code 60
+
       if (ent.type === 'DIMENSION') {
         const block = findBlock(ent.block);
-        if (block) recurse(block.entities ?? [], matrix, visited, depth + 1, effectiveLayer, true);
-        else skip('MISSING_BLOCK');
+        if (block) recurse(block.entities ?? [], matrix, visited, depth + 1, effectiveLayer, true, hidden);
+        else skip('MISSING_BLOCK', hidden);
       } else if (ent.type === 'INSERT') {
         const blockName = ent.name;
         const block = findBlock(blockName);
         if (!block) {
-          skip('MISSING_BLOCK');
+          skip('MISSING_BLOCK', hidden);
           continue;
         }
         if (visited.has(blockName)) {
-          skip('NESTED_TOO_DEEP');
+          skip('NESTED_TOO_DEEP', hidden);
           continue;
         }
         const cols = Math.max(1, ent.columnCount ?? 1);
@@ -227,11 +243,11 @@ export function flattenDxfEntities(
             const dy = lx * sin + ly * cos;
             const offset: Mat = { a: 1, b: 0, c: 0, d: 1, e: dx, f: dy };
             const cellM = multiply(offset, baseM);
-            recurse(block.entities ?? [], multiply(matrix, cellM), nextVisited, depth + 1, insLayer, referenceOnly);
+            recurse(block.entities ?? [], multiply(matrix, cellM), nextVisited, depth + 1, insLayer, referenceOnly, hidden);
           }
         }
       } else {
-        out.push({ entity: resolvedEnt, matrix, referenceOnly });
+        out.push({ entity: resolvedEnt, matrix, referenceOnly, hidden });
       }
     }
   }
@@ -477,7 +493,13 @@ export interface BuildImportOptions {
   gapToleranceUm?: number;
   /** Geometry that is only ever a reference line, such as hatch boundaries and dimensions. */
   referencePaths?: OpenPath[];
-  annotations?: Annotation[];
+  annotations?: ImportAnnotation[];
+  /** Entities that could not be imported, by type or reason. */
+  ignoredCounts?: Record<string, number>;
+  /** The same for hidden entities, reported only when hidden objects are included. */
+  hiddenIgnoredCounts?: Record<string, number>;
+  hiddenCount?: number;
+  includeHidden?: boolean;
 }
 
 export interface NormalizedImport {
@@ -565,6 +587,25 @@ export function segmentsToPaths(segments: Array<{ seg: [Vertex, Vertex]; layer: 
   return paths;
 }
 
+/** Geometry collected while the entities of a drawing are converted. */
+export interface ImportCollections {
+  segments: ImportSegment[];
+  closedRings: ImportRing[];
+  referencePaths: OpenPath[];
+  annotations: ImportAnnotation[];
+}
+
+/** Marks everything added to the collections after the call as hidden. */
+export function hiddenMarker(collections: ImportCollections): () => void {
+  const lists: Array<Array<{ hidden?: boolean }>> = [
+    collections.segments, collections.closedRings, collections.referencePaths, collections.annotations,
+  ];
+  const starts = lists.map((list) => list.length);
+  return () => lists.forEach((list, i) => {
+    for (const item of list.slice(starts[i])) item.hidden = true;
+  });
+}
+
 /**
  * Moves the geometry added since the given lengths into reference paths, so that
  * it is displayed without ever becoming a shape.
@@ -591,11 +632,21 @@ export function solidOutline<T>(corners: T[]): T[] {
  * and layer info. Used by both DXF and DWG importers.
  */
 export function buildImportResult(
-  segments: Array<{ seg: [Vertex, Vertex]; layer: string }>,
-  closedRings: Array<{ ring: Ring; layer: string }>,
+  allSegments: ImportSegment[],
+  allClosedRings: ImportRing[],
   rawLayers: RawLayer[],
   options: BuildImportOptions = {}
 ): ImportResult {
+  const shown = <T extends { hidden?: boolean }>(items: T[]): T[] =>
+    (options.includeHidden ? items : items.filter((item) => !item.hidden));
+  const segments = shown(allSegments);
+  const closedRings = shown(allClosedRings);
+  const annotations = shown(options.annotations ?? []).map((a) => {
+    const copy: ImportAnnotation = { ...a };
+    delete copy.hidden;
+    return copy;
+  });
+
   const chainedRings: Array<{ ring: Ring; layer: string }> = [];
   const openChainsByLayer = new Map<string, Vertex[][]>();
   let totalOpenChains = 0;
@@ -666,11 +717,13 @@ export function buildImportResult(
     };
   });
 
-  const referencePaths = (options.referencePaths ?? [])
+  const referencePaths = shown(options.referencePaths ?? [])
     .map((p) => ({ layer: p.layer, points: dedupePoints(p.points) }))
     .filter((p) => p.points.length >= 2);
+  // Every layer of the source is listed, so that the list does not depend on what is included.
   const usedLayerNames = new Set(
-    [...closedRings, ...segments, ...referencePaths, ...(options.annotations ?? [])].map((g) => g.layer),
+    [...allClosedRings, ...allSegments, ...(options.referencePaths ?? []), ...(options.annotations ?? [])]
+      .map((g) => g.layer),
   );
   for (const name of usedLayerNames) {
     if (!importedLayers.some((l) => l.name === name)) {
@@ -685,7 +738,12 @@ export function buildImportResult(
   // Closed rings with fewer than 3 points never reach the shape builder.
   const outlines = normalizeKeepingOutlines(allPolygons, allRings.filter(({ ring }) => ring.length < 3));
   openPaths.push(...outlines.paths, ...referencePaths);
-  const ignoredCounts: Record<string, number> = {};
+  const ignoredCounts: Record<string, number> = { ...options.ignoredCounts };
+  if (options.includeHidden) {
+    for (const [type, count] of Object.entries(options.hiddenIgnoredCounts ?? {})) {
+      ignoredCounts[type] = (ignoredCounts[type] ?? 0) + count;
+    }
+  }
   if (outlines.degenerateCount > 0) {
     ignoredCounts['DROPPED_DEGENERATE'] = outlines.degenerateCount;
   }
@@ -704,29 +762,20 @@ export function buildImportResult(
     degenerateAsPaths: options.strokeOpenPaths ? 0 : outlines.degenerateAsPaths,
     unitName: options.unitName ?? 'mm',
     scale: options.scale ?? 1000,
-    annotations: options.annotations?.length ? options.annotations : undefined,
-    source: segments.length > 0 ? { segments, closedRings, rawLayers, options } : undefined,
+    annotations: annotations.length > 0 ? annotations : undefined,
+    hiddenCount: options.hiddenCount ?? 0,
+    // Needed to rebuild with another gap tolerance or with the hidden objects.
+    source: allSegments.length > 0 || options.hiddenCount
+      ? { segments: allSegments, closedRings: allClosedRings, rawLayers, options }
+      : undefined,
   };
 }
 
-/** Rebuilds the polygons of an import with another gap tolerance (file-scale µm). */
-export function rechainImport(result: ImportResult, gapToleranceUm: number): ImportResult {
+/** Rebuilds an import with another gap tolerance (file-scale µm) or choice of hidden objects. */
+export function rechainImport(result: ImportResult, gapToleranceUm: number, includeHidden = false): ImportResult {
   if (!result.source) return result;
   const { segments, closedRings, rawLayers, options } = result.source;
-  const rebuilt = buildImportResult(segments, closedRings, rawLayers, { ...options, gapToleranceUm });
-  // Keep the skipped entity counts; the chaining counts are replaced.
-  const skipped = { ...result.ignoredCounts };
-  delete skipped['DROPPED_DEGENERATE'];
-  delete skipped['OPEN_PATHS'];
-  delete skipped['REFERENCE_ONLY'];
-  return {
-    ...result,
-    polygons: rebuilt.polygons,
-    layers: rebuilt.layers,
-    openPaths: rebuilt.openPaths,
-    degenerateAsPaths: rebuilt.degenerateAsPaths,
-    ignoredCounts: { ...skipped, ...rebuilt.ignoredCounts },
-  };
+  return buildImportResult(segments, closedRings, rawLayers, { ...options, gapToleranceUm, includeHidden });
 }
 
 /** Parse DXF text and return polygons with layer information. */
@@ -748,15 +797,20 @@ export async function importDxf(dxfText: string, options: BuildImportOptions = {
 
   const blockMap: Record<string, any> = dxf?.blocks ?? {};
   const rawEntities: DxfEntity[] = dxf?.entities ?? [];
-  const ignoredCounts: Record<string, number> = {};
-  const placed = flattenDxfEntities(rawEntities, blockMap, ignoredCounts);
+  const visibleIgnored: Record<string, number> = {};
+  const hiddenIgnored: Record<string, number> = {};
+  const placed = flattenDxfEntities(rawEntities, blockMap, visibleIgnored, hiddenIgnored);
+  let hiddenCount = Object.values(hiddenIgnored).reduce((n, c) => n + c, 0);
 
-  const segments: Array<{ seg: [Vertex, Vertex]; layer: string }> = [];
-  const closedRings: Array<{ ring: Ring; layer: string }> = [];
-  const annotations: Annotation[] = [];
+  const segments: ImportSegment[] = [];
+  const closedRings: ImportRing[] = [];
+  const annotations: ImportAnnotation[] = [];
   const referencePaths: OpenPath[] = [];
 
-  for (const { entity: ent, matrix, referenceOnly } of placed) {
+  for (const { entity: ent, matrix, referenceOnly, hidden } of placed) {
+    const ignoredCounts = hidden ? hiddenIgnored : visibleIgnored;
+    if (hidden) hiddenCount++;
+    const markHidden = hiddenMarker({ segments, closedRings, referencePaths, annotations });
     const lyrName = decodeUnicodeEscapes(ent.layer ?? '0');
     const segmentStart = segments.length;
     const ringStart = closedRings.length;
@@ -902,6 +956,7 @@ export async function importDxf(dxfText: string, options: BuildImportOptions = {
       }
     }
     if (referenceOnly) moveToReferencePaths(segments, segmentStart, closedRings, ringStart, referencePaths);
+    if (hidden) markHidden();
   } catch (e) {
     console.warn(`Error converting DXF entity ${ent.type}:`, e);
     ignoredCounts[ent.type] = (ignoredCounts[ent.type] ?? 0) + 1;
@@ -925,8 +980,8 @@ export async function importDxf(dxfText: string, options: BuildImportOptions = {
     }));
   }
 
-  const result = buildImportResult(segments, closedRings, rawLayers, {
+  return buildImportResult(segments, closedRings, rawLayers, {
     ...options, unitName, scale, referencePaths, annotations,
+    ignoredCounts: visibleIgnored, hiddenIgnoredCounts: hiddenIgnored, hiddenCount,
   });
-  return { ...result, ignoredCounts: { ...result.ignoredCounts, ...ignoredCounts } };
 }

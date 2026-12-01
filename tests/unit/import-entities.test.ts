@@ -111,6 +111,63 @@ describe('DWG outlines that are only references', () => {
   });
 });
 
+describe('hidden objects', () => {
+  const line = (x: number, extra: object = {}) => ({
+    type: 'LINE', layer: 'A', startPoint: { x, y: 0 }, endPoint: { x: x + 1, y: 1 }, ...extra,
+  });
+  const drawing = () => db(
+    [
+      line(0),
+      line(10, { isVisible: false }),
+      insert('B', { isVisible: false }),
+      { type: 'ATTRIB', handle: '1', layer: 'A', flags: 1, text: text('secret') },
+    ],
+    [block('B', [
+      { type: 'LWPOLYLINE', layer: '0', flag: 1, vertices: square },
+      { type: 'VIEWPORT', layer: '0' },
+      insert('missing'),
+    ])],
+  );
+
+  it('are left out and counted', () => {
+    const result = convertDwgDatabase(drawing());
+
+    expect(result.polygons).toEqual([]);
+    expect(result.openPaths).toHaveLength(1);
+    expect(result.annotations).toBeUndefined();
+    expect(result.ignoredCounts).toEqual({ OPEN_PATHS: 1 });
+    expect(result.hiddenCount).toBe(5);
+  });
+
+  it('are imported on request, and left out again', () => {
+    const parsed = convertDwgDatabase(drawing());
+
+    const all = rechainImport(parsed, 10, true);
+
+    expect(all.polygons).toHaveLength(1);
+    expect(all.openPaths).toHaveLength(2);
+    expect(all.annotations).toEqual([expect.not.objectContaining({ hidden: true })]);
+    expect(all.ignoredCounts).toEqual({ OPEN_PATHS: 2, VIEWPORT: 1, MISSING_BLOCK: 1 });
+    expect(rechainImport(all, 10, false).polygons).toEqual([]);
+  });
+
+  it('are recognised in DXF files', async () => {
+    const g = (...a: (string | number)[]) => a.join('\n');
+    const dxf = g(
+      0, 'SECTION', 2, 'ENTITIES',
+      0, 'CIRCLE', 8, '0', 10, 0, 20, 0, 40, 1,
+      0, 'CIRCLE', 8, '0', 60, 1, 10, 5, 20, 0, 40, 1,
+      0, 'ENDSEC', 0, 'EOF',
+    );
+
+    const result = await importDxf(dxf);
+
+    expect(result.polygons).toHaveLength(1);
+    expect(result.hiddenCount).toBe(1);
+    expect(rechainImport(result, 10, true).polygons).toHaveLength(2);
+  });
+});
+
 describe('blocks that cannot be expanded', () => {
   it('are counted', () => {
     const result = convertDwgDatabase(db(

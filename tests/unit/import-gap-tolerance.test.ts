@@ -55,8 +55,7 @@ describe('import gap tolerance', () => {
   });
 
   it('can be applied repeatedly and keeps other ignored counts', () => {
-    const parsed = build(gappedSquare);
-    parsed.ignoredCounts['HATCH'] = 2;
+    const parsed = buildImportResult(segs(gappedSquare), [], [], { ignoredCounts: { HATCH: 2 } });
     const wide = rechainImport(parsed, 300);
     expect(wide.polygons).toHaveLength(1);
     expect(wide.ignoredCounts).toEqual({ HATCH: 2 });
