@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { contrastOnWhite, isLayerShown, paperColor } from '../../src/core/plot-style';
+import { contrastOnWhite, fillTint, isLayerShown, paperColor } from '../../src/core/plot-style';
 import { defaultLayers } from '../../src/types';
 
 describe('paperColor', () => {
@@ -17,6 +17,17 @@ describe('paperColor', () => {
 
   it('prints everything black in monochrome', () => {
     expect(paperColor('#ff0000', 'mono')).toBe('#000000');
+  });
+});
+
+describe('fillTint', () => {
+  it('is much paler than the line colour', () => {
+    expect(contrastOnWhite(fillTint('#0000ff'))).toBeLessThan(1.5);
+    expect(contrastOnWhite(fillTint('#ffffff'))).toBeGreaterThan(1);
+  });
+
+  it('is grey in monochrome', () => {
+    expect(fillTint('#ff0000', 'mono')).toBe('#d9d9d9');
   });
 });
 

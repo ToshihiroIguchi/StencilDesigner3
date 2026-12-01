@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   computeBBox, pickOrientation, formatScaleRatio,
-  pickScaleBarWorldMm, formatBarLabel,
+  pickScaleBarWorldMm, formatBarLabel, pickStandardScale, summarizeApertures,
   buildPdf,
 } from '../../src/pdf/exporter';
 import type { AppState, Polygon, Layer, Dimension } from '../../src/types';
@@ -77,7 +77,7 @@ describe('computeBBox', () => {
     expect(computeBBox(shapes, [], layers)).toBeNull();
   });
 
-  it('covers outer and holes (with padding)', () => {
+  it('covers outer and holes', () => {
     const layers = [mkLayer('0')];
     const shape: Polygon = {
       id: 's1',
@@ -98,7 +98,6 @@ describe('computeBBox', () => {
       ],
     };
     const bbox = computeBBox([shape], [], layers);
-    // Tight bounds are 0..10000 x 0..5000; bbox adds 8% padding each side
     expect(bbox).not.toBeNull();
     expect(bbox!.minX).toBeLessThanOrEqual(0);
     expect(bbox!.minY).toBeLessThanOrEqual(0);
@@ -120,20 +119,16 @@ describe('pickOrientation', () => {
 });
 
 describe('formatScaleRatio', () => {
-  it('1.0 → "1.0:1"', () => {
-    expect(formatScaleRatio(1.0)).toBe('1.0:1');
+  it.each([[1, '1:1'], [10, '10:1'], [0.2, '1:5'], [0.05, '1:20']])('%s -> %s', (scale, label) => {
+    expect(formatScaleRatio(scale)).toBe(label);
   });
+});
 
-  it('0.2 → "1:5.0"', () => {
-    expect(formatScaleRatio(0.2)).toBe('1:5.0');
-  });
-
-  it('2.0 → "2.0:1"', () => {
-    expect(formatScaleRatio(2.0)).toBe('2.0:1');
-  });
-
-  it('0.05 → "1:20"', () => {
-    expect(formatScaleRatio(0.05)).toBe('1:20');
+describe('pickStandardScale', () => {
+  it.each([
+    [12.4, 10], [9.99, 5], [5, 5], [2.3, 2], [1, 1], [0.99, 0.5], [0.37, 0.2], [0.013, 0.01], [1370, 1000],
+  ])('fit %s -> %s', (fit, scale) => {
+    expect(pickStandardScale(fit)).toBe(scale);
   });
 });
 
@@ -236,5 +231,59 @@ describe('buildPdf', () => {
     };
     // Should not throw even with very large scale factor
     expect(await buildPdf(state, 'UmMode')).not.toBeNull();
+  });
+});
+
+describe('summarizeApertures', () => {
+  const layers = [mkLayer('0'), { ...mkLayer('OUTLINE'), isAperture: false }, mkLayer('HIDDEN', false)];
+
+  it('counts and measures only shapes on shown aperture layers', () => {
+    const shapes = [
+      mkRectShape('a', 0, 0, 1000, 500),
+      mkRectShape('b', 3000, 1000, 1000, 500),
+      mkRectShape('frame', -9000, -9000, 30000, 30000, 'OUTLINE'),
+      mkRectShape('hidden', 50000, 0, 1000, 1000, 'HIDDEN'),
+    ];
+    expect(summarizeApertures(shapes, layers)).toEqual({ count: 2, widthUm: 4000, heightUm: 1500 });
+  });
+
+  it('returns null without apertures', () => {
+    expect(summarizeApertures([mkRectShape('frame', 0, 0, 10, 10, 'OUTLINE')], layers)).toBeNull();
+  });
+});
+
+describe('buildPdf — review drawing', () => {
+  const note = { id: 'n', text: 'x'.repeat(200), origin: { x: 0, y: 0 }, heightUm: 1000, layer: '0' };
+
+  it('widens the bounds to the measured note width', () => {
+    const bbox = computeBBox([], [], [mkLayer('0')], [note], () => 150);
+    expect(bbox!.maxX).toBe(150_000);
+  });
+
+  it.each(['color', 'mono'] as const)('writes a single page for a wide drawing in %s mode', async (colorMode) => {
+    const state: AppState = {
+      ...createDefaultState(),
+      shapes: [mkRectShape('s1', 0, 0, 100_000, 10_000)],
+      layers: [{ ...mkLayer('0'), color: '#ffffff' }],
+      displayUnit: 'mm',
+    };
+    const pdf = (await buildPdf(state, 'A very long drawing name '.repeat(10), 'App', { colorMode }))!;
+    expect(pdf.getNumberOfPages()).toBe(1);
+    expect(pdf.internal.pageSize.getWidth()).toBeCloseTo(297, 0);
+  });
+
+  it('keeps a portrait page for a tall drawing', async () => {
+    const state: AppState = {
+      ...createDefaultState(),
+      shapes: [mkRectShape('s1', 0, 0, 10_000, 100_000)],
+      layers: Array.from({ length: 40 }, (_, i) => mkLayer(i === 0 ? '0' : `LAYER_${i}`)),
+      displayUnit: 'mm',
+    };
+    const pdf = (await buildPdf(state, 'Tall'))!;
+    expect(pdf.internal.pageSize.getWidth()).toBeCloseTo(210, 0);
+    // The legend stops after its last row and reports the layers left out.
+    const content = pdf.output();
+    expect(content).toContain('more)');
+    expect(content).not.toContain('(LAYER_39)');
   });
 });
