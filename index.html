@@ -430,6 +430,38 @@
   </div>
 </div>
 
+<!-- PDF Export Modal -->
+<div id="pdf-modal" class="modal-overlay" style="display:none">
+  <div class="modal-box">
+    <div class="modal-title">Export as PDF</div>
+    <div class="pdf-modal-grid">
+      <label for="pdf-modal-type">Output</label>
+      <select id="pdf-modal-type">
+        <option value="review">Review drawing</option>
+        <option value="artwork">1:1 artwork (apertures only)</option>
+      </select>
+      <label for="pdf-modal-paper">Paper</label>
+      <select id="pdf-modal-paper">
+        <option value="a4">A4</option>
+        <option value="a3">A3</option>
+      </select>
+      <label for="pdf-modal-color" data-pdf-type="review">Color</label>
+      <select id="pdf-modal-color" data-pdf-type="review">
+        <option value="color">Color</option>
+        <option value="mono">Monochrome</option>
+      </select>
+    </div>
+    <label class="pdf-modal-check" data-pdf-type="review"><input id="pdf-modal-refs" type="checkbox"> Include reference lines</label>
+    <label class="pdf-modal-check" data-pdf-type="artwork"><input id="pdf-modal-negative" type="checkbox"> Negative (white apertures on black)</label>
+    <label class="pdf-modal-check" data-pdf-type="artwork"><input id="pdf-modal-mirror" type="checkbox"> Mirror left to right</label>
+    <p class="pdf-modal-hint" data-pdf-type="artwork">Print at actual size (100%) and check the dimensions of the output.</p>
+    <div style="display:flex;gap:8px;margin-top:12px;justify-content:flex-end">
+      <button id="pdf-modal-cancel" class="hdr-btn">Cancel</button>
+      <button id="pdf-modal-ok" class="hdr-btn">Export</button>
+    </div>
+  </div>
+</div>
+
 <!-- Generic Message / Confirm Modal -->
 <div id="message-modal" class="modal-overlay" style="display:none">
   <div class="modal-box">
@@ -549,8 +581,7 @@
   <button class="file-menu-item" data-action="import-dwg">Import DWG…</button>
   <hr class="file-menu-sep">
   <button class="file-menu-item" data-action="export-dxf">Export DXF</button>
-  <button class="file-menu-item" data-action="export-pdf">Export as PDF</button>
-  <button class="file-menu-item" data-action="export-pdf-mono">Export as PDF (Monochrome)</button>
+  <button class="file-menu-item" data-action="export-pdf">Export as PDF…</button>
 </div>
 
 <!-- ── Zoom preset menu ──────────────────────────────────────────────────────── -->

@@ -105,7 +105,10 @@ src/
     blocks.ts       — Affine transforms & recursive block expansion
     worker.ts       — Web Worker DWG decoding
   pdf/
-    exporter.ts     — Vector A4 PDF export via jsPDF
+    exporter.ts     — Vector A4 / A3 review drawing via jsPDF
+    artwork.ts      — 1:1 aperture artwork
+    paper.ts        — Paper sizes
+    settings.ts     — Export dialog choices
   ui/
     app.ts          — Main App class tying everything together
     fileManager.ts  — Document manager modal controller

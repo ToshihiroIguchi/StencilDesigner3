@@ -1,4 +1,5 @@
 import { UnitConverter } from '../core/format';
+import type { PdfSettings } from '../pdf/settings';
 
 type Unit = 'mm' | 'um';
 
@@ -193,6 +194,72 @@ export function showDuplicateModal(
       }
       if (e.key === 'Escape') close(null);
     };
+    okBtn.addEventListener('click', onOk);
+    cancelBtn.addEventListener('click', onCancel);
+    modal.addEventListener('keydown', onKey);
+  }));
+}
+
+/** Asks how to export the PDF. Resolves to null when cancelled. */
+export function showPdfModal(initial: PdfSettings, hasReferences: boolean): Promise<PdfSettings | null> {
+  return guardSingle('pdf-modal', () => new Promise<PdfSettings | null>((resolve) => {
+    const byId = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+    const modal = byId('pdf-modal');
+    const type = byId<HTMLSelectElement>('pdf-modal-type');
+    const paper = byId<HTMLSelectElement>('pdf-modal-paper');
+    const color = byId<HTMLSelectElement>('pdf-modal-color');
+    const refs = byId<HTMLInputElement>('pdf-modal-refs');
+    const negative = byId<HTMLInputElement>('pdf-modal-negative');
+    const mirror = byId<HTMLInputElement>('pdf-modal-mirror');
+    const okBtn = byId<HTMLButtonElement>('pdf-modal-ok');
+    const cancelBtn = byId<HTMLButtonElement>('pdf-modal-cancel');
+
+    type.value = initial.type;
+    paper.value = initial.paper;
+    color.value = initial.colorMode;
+    refs.checked = hasReferences && initial.includeReferences;
+    refs.disabled = !hasReferences;
+    negative.checked = initial.negative;
+    mirror.checked = initial.mirror;
+
+    // Show only the options that apply to the chosen output.
+    const showOptions = () => {
+      modal.querySelectorAll<HTMLElement>('[data-pdf-type]').forEach((el) => {
+        el.hidden = el.dataset.pdfType !== type.value;
+      });
+    };
+    showOptions();
+    modal.style.display = '';
+    okBtn.focus();
+
+    const close = (result: PdfSettings | null) => {
+      modal.style.display = 'none';
+      type.removeEventListener('change', showOptions);
+      okBtn.removeEventListener('click', onOk);
+      cancelBtn.removeEventListener('click', onCancel);
+      modal.removeEventListener('keydown', onKey);
+      resolve(result);
+    };
+    const onOk = () => close({
+      type: type.value as PdfSettings['type'],
+      paper: paper.value as PdfSettings['paper'],
+      colorMode: color.value as PdfSettings['colorMode'],
+      // A document without reference lines keeps the remembered choice.
+      includeReferences: hasReferences ? refs.checked : initial.includeReferences,
+      negative: negative.checked,
+      mirror: mirror.checked,
+    });
+    const onCancel = () => close(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (isComposingKey(e)) return;
+      if (e.key === 'Enter') {
+        if (isOtherButton(e, okBtn)) return;
+        e.preventDefault();
+        onOk();
+      }
+      if (e.key === 'Escape') close(null);
+    };
+    type.addEventListener('change', showOptions);
     okBtn.addEventListener('click', onOk);
     cancelBtn.addEventListener('click', onCancel);
     modal.addEventListener('keydown', onKey);

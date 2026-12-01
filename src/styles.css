@@ -460,6 +460,15 @@ svg.icon { width: 20px; height: 20px; stroke: currentColor; fill: none; stroke-w
   padding: 20px; min-width: 300px; max-width: 420px;
 }
 .modal-title { font-weight: bold; font-size: 14px; margin-bottom: 12px; }
+.pdf-modal-grid { display: grid; grid-template-columns: auto 1fr; gap: 6px 12px; align-items: center; font-size: 12px; }
+.pdf-modal-grid select {
+  background: var(--bg3); border: 1px solid var(--border); color: var(--fg);
+  padding: 4px 6px; border-radius: 3px; font-size: 13px;
+}
+.pdf-modal-check { display: flex; align-items: center; gap: 6px; font-size: 12px; margin-top: 8px; }
+.pdf-modal-hint { font-size: 12px; color: var(--fg2); margin-top: 8px; max-width: 280px; }
+/* The display rules above would otherwise override the hidden attribute. */
+#pdf-modal [hidden] { display: none; }
 #message-modal, #input-modal { z-index: 1010; }
 
 /* ── Text Tool Panel ─────────────────────────────────────────────────────── */

@@ -1,4 +1,5 @@
 import localforage from 'localforage';
+import { DEFAULT_PDF_SETTINGS, type PdfSettings } from '../pdf/settings';
 
 const PREFS_KEY = 'stencil_designer_prefs';
 
@@ -6,9 +7,12 @@ export interface AppPrefs {
   filletRadius: number;
   drcMinApertureUm: number;
   drcMinSpacingUm: number;
+  pdfExport: PdfSettings;
 }
 
-const DEFAULT_PREFS: AppPrefs = { filletRadius: 500, drcMinApertureUm: 30, drcMinSpacingUm: 30 };
+const DEFAULT_PREFS: AppPrefs = {
+  filletRadius: 500, drcMinApertureUm: 30, drcMinSpacingUm: 30, pdfExport: DEFAULT_PDF_SETTINGS,
+};
 
 let prefsCache: AppPrefs | null = null;
 
