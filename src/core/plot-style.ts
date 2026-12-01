@@ -6,12 +6,19 @@ const COLOR_ON_LIGHT = '#202030';
 /** Minimum contrast of a line or label against white paper (WCAG non-text contrast). */
 const MIN_PAPER_CONTRAST = 3;
 const DARKEN_STEP = 0.95;
+/** Share of white in the fill of an aperture on paper. */
+const FILL_WHITE_SHARE = 0.85;
+const MONO_FILL = '#d9d9d9';
 
 export type ColorMode = 'color' | 'mono';
 
 function parseHex(color: string): number[] | null {
   const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(color);
   return m ? m.slice(1).map((c) => parseInt(c, 16)) : null;
+}
+
+function toHex(rgb: number[]): string {
+  return `#${rgb.map((c) => c.toString(16).padStart(2, '0')).join('')}`;
 }
 
 /**
@@ -42,9 +49,16 @@ export function paperColor(color: string, mode: ColorMode = 'color'): string {
   let rgb = parseHex(result);
   while (rgb && contrastOnWhite(result) < MIN_PAPER_CONTRAST) {
     rgb = rgb.map((c) => Math.floor(c * DARKEN_STEP));
-    result = `#${rgb.map((c) => c.toString(16).padStart(2, '0')).join('')}`;
+    result = toHex(rgb);
   }
   return result;
+}
+
+/** Pale fill of an aperture on paper, readable under black or coloured lines. */
+export function fillTint(color: string, mode: ColorMode = 'color'): string {
+  const rgb = mode === 'color' ? parseHex(paperColor(color)) : null;
+  if (!rgb) return MONO_FILL;
+  return toHex(rgb.map((c) => Math.round(c + (255 - c) * FILL_WHITE_SHARE)));
 }
 
 /** A layer missing from the table counts as shown, so its objects are never silently dropped. */

@@ -1,9 +1,12 @@
 import { jsPDF } from 'jspdf';
 import type { AppState, Polygon, Dimension, Layer, Ring, Annotation } from '../types';
+import { UnitConverter } from '../core/format';
 import { resolveDimension } from '../core/dimension-resolve';
 import { ARROW_HALF_ANGLE, dimensionLineEnds, layoutDimension, type DimLabel, type DimStyle } from '../core/dimension-layout';
 import { layoutAnnotation } from '../core/annotation-layout';
-import { CENTERLINE_PATTERN, LINETYPE_PATTERN, dashPattern, isLayerShown } from '../core/plot-style';
+import {
+  CENTERLINE_PATTERN, LINETYPE_PATTERN, dashPattern, fillTint, isLayerShown, paperColor, type ColorMode,
+} from '../core/plot-style';
 
 function containsJapanese(text: string): boolean {
   return /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff66-\uff9f\u00b5\u03bc]/.test(text);
@@ -96,9 +99,11 @@ async function loadJpFont(): Promise<string | null> {
 }
 
 const A4_W = 210, A4_H = 297;
-const MARGIN_LR = 10;
-const TITLE_H = 12;
-const FOOTER_H = 14;
+const MARGIN = 10;
+/** Height reserved at the bottom of the page for the title block, legend and scale bar. */
+const FOOTER_H = 36;
+/** Clear space inside the drawing area for dimension decorations, which have a fixed paper size. */
+const LABEL_MARGIN = 6;
 
 function umToMm(v: number): number { return v / 1000; }
 
@@ -107,11 +112,16 @@ const DASH_PX_TO_MM = 0.25;
 
 interface BBox { minX: number; minY: number; maxX: number; maxY: number; }
 
+/**
+ * Bounds of everything that is drawn, in world µm, or null when nothing is shown.
+ * `measureEm` gives the real width of note lines (see layoutAnnotation).
+ */
 export function computeBBox(
   shapes: Polygon[],
   dimensions: Dimension[],
   layers: Layer[],
   annotations?: Annotation[],
+  measureEm?: (line: string) => number,
 ): BBox | null {
   const layerMap = new Map(layers.map(l => [l.name, l]));
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
@@ -138,37 +148,48 @@ export function computeBBox(
   }
   for (const a of annotations ?? []) {
     if (!a.text.trim() || !isLayerShown(layerMap, a.layer)) continue;
-    const { bbox } = layoutAnnotation(a);
+    const { bbox } = layoutAnnotation(a, measureEm);
     expand(bbox.minX, bbox.minY);
     expand(bbox.maxX, bbox.maxY);
   }
-  if (!any) return null;
-
-  // 8% padding on each side for labels and extension-line overshoot
-  const pw = (maxX - minX) * 0.08 || 500;
-  const ph = (maxY - minY) * 0.08 || 500;
-  return { minX: minX - pw, minY: minY - ph, maxX: maxX + pw, maxY: maxY + ph };
+  return any ? { minX, minY, maxX, maxY } : null;
 }
 
-export function pickOrientation(bbox: BBox): 'portrait' | 'landscape' {
-  const w = umToMm(bbox.maxX - bbox.minX);
-  const h = umToMm(bbox.maxY - bbox.minY);
-  if (w <= 0 || h <= 0) return 'portrait';
-  const portraitDrawW = A4_W - 2 * MARGIN_LR;
-  const portraitDrawH = A4_H - TITLE_H - FOOTER_H;
-  const landscapeDrawW = A4_H - 2 * MARGIN_LR;
-  const landscapeDrawH = A4_W - TITLE_H - FOOTER_H;
-  const sp = Math.min(portraitDrawW / w, portraitDrawH / h);
-  const sl = Math.min(landscapeDrawW / w, landscapeDrawH / h);
-  return sl > sp ? 'landscape' : 'portrait';
+type Orientation = 'portrait' | 'landscape';
+
+/** The area of the page that holds the drawing, in mm. */
+function drawingArea(orientation: Orientation): { x: number; y: number; w: number; h: number } {
+  const pageW = orientation === 'portrait' ? A4_W : A4_H;
+  const pageH = orientation === 'portrait' ? A4_H : A4_W;
+  return { x: MARGIN, y: MARGIN, w: pageW - 2 * MARGIN, h: pageH - MARGIN - FOOTER_H };
 }
 
-export function formatScaleRatio(scale: number): string {
-  if (scale >= 1) {
-    return `${scale.toFixed(scale >= 10 ? 0 : 1)}:1`;
+/** The largest magnification at which the bounds fit the drawing area. */
+function fitScale(bbox: BBox, orientation: Orientation): number {
+  const area = drawingArea(orientation);
+  const w = umToMm(bbox.maxX - bbox.minX) || 1;
+  const h = umToMm(bbox.maxY - bbox.minY) || 1;
+  return Math.min((area.w - 2 * LABEL_MARGIN) / w, (area.h - 2 * LABEL_MARGIN) / h);
+}
+
+export function pickOrientation(bbox: BBox): Orientation {
+  return fitScale(bbox, 'landscape') > fitScale(bbox, 'portrait') ? 'landscape' : 'portrait';
+}
+
+/** The largest drawing scale of the 1-2-5 series (10:1, 5:1, 1:1, 1:2, ...) not above `fit`. */
+export function pickStandardScale(fit: number): number {
+  const exponent = Math.floor(Math.log10(fit));
+  for (const step of [5, 2, 1]) {
+    // Divide for negative exponents so that 0.2 and friends stay exact.
+    const scale = exponent >= 0 ? step * 10 ** exponent : step / 10 ** -exponent;
+    if (scale <= fit) return scale;
   }
-  const inv = 1 / scale;
-  return `1:${inv >= 10 ? Math.round(inv) : inv.toFixed(1)}`;
+  return 10 ** exponent;
+}
+
+/** Label of a standard scale: "10:1" for enlargements, "1:20" for reductions. */
+export function formatScaleRatio(scale: number): string {
+  return scale >= 1 ? `${Math.round(scale)}:1` : `1:${Math.round(1 / scale)}`;
 }
 
 /** Format scale bar label, respecting displayUnit. */
@@ -180,57 +201,83 @@ export function formatBarLabel(mm: number, unit: 'mm' | 'um'): string {
   return `${mm.toFixed(2)} mm`;
 }
 
+export interface ApertureSummary { count: number; widthUm: number; heightUm: number; }
+
+/** Number and overall size of the shapes on shown aperture layers, or null when there are none. */
+export function summarizeApertures(shapes: Polygon[], layers: Layer[]): ApertureSummary | null {
+  const apertureNames = new Set(layers.filter(l => l.visible && l.isAperture).map(l => l.name));
+  const apertures = shapes.filter(s => apertureNames.has(s.layer));
+  const bbox = computeBBox(apertures, [], layers);
+  if (!bbox) return null;
+  return { count: apertures.length, widthUm: bbox.maxX - bbox.minX, heightUm: bbox.maxY - bbox.minY };
+}
+
+/** Everything the drawing routines need about the page being written. */
 interface FrameInfo {
   pdf: jsPDF;
-  orientation: 'portrait' | 'landscape';
   pageW: number; pageH: number;
-  drawX: number; drawY: number; drawW: number; drawH: number;
   scale: number;
   offsetX: number; offsetY: number;
   bbox: BBox;
+  fontName: string;
+  /** Converts a layer or UI colour to the colour printed on paper. */
+  ink: (color: string) => string;
+  mode: ColorMode;
 }
 
-function setupFrame(bbox: BBox): FrameInfo {
+function setupFrame(pdf: jsPDF, bbox: BBox, fontName: string, mode: ColorMode): FrameInfo {
   const orientation = pickOrientation(bbox);
-  const pageW = orientation === 'portrait' ? A4_W : A4_H;
-  const pageH = orientation === 'portrait' ? A4_H : A4_W;
-  const drawX = MARGIN_LR;
-  const drawY = TITLE_H;
-  const drawW = pageW - 2 * MARGIN_LR;
-  const drawH = pageH - TITLE_H - FOOTER_H;
-  const bboxWmm = umToMm(bbox.maxX - bbox.minX) || 1;
-  const bboxHmm = umToMm(bbox.maxY - bbox.minY) || 1;
-  const scale = Math.min(drawW / bboxWmm, drawH / bboxHmm);
-  const usedW = bboxWmm * scale;
-  const usedH = bboxHmm * scale;
-  const offsetX = drawX + (drawW - usedW) / 2;
-  const offsetY = drawY + (drawH - usedH) / 2;
-  const pdf = new jsPDF({ unit: 'mm', format: 'a4', orientation });
-  return { pdf, orientation, pageW, pageH, drawX, drawY, drawW, drawH, scale, offsetX, offsetY, bbox };
+  // The document starts as a portrait page; replace it when the drawing is wider.
+  if (orientation === 'landscape') {
+    pdf.addPage('a4', orientation);
+    pdf.deletePage(1);
+  }
+  const area = drawingArea(orientation);
+  const scale = pickStandardScale(fitScale(bbox, orientation));
+  const offsetX = area.x + (area.w - umToMm(bbox.maxX - bbox.minX) * scale) / 2;
+  const offsetY = area.y + (area.h - umToMm(bbox.maxY - bbox.minY) * scale) / 2;
+  return {
+    pdf,
+    pageW: orientation === 'portrait' ? A4_W : A4_H,
+    pageH: orientation === 'portrait' ? A4_H : A4_W,
+    scale, offsetX, offsetY, bbox, fontName, mode,
+    ink: (color) => paperColor(color, mode),
+  };
 }
 
 function wx(x: number, f: FrameInfo): number { return f.offsetX + (umToMm(x) - umToMm(f.bbox.minX)) * f.scale; }
 function wy(y: number, f: FrameInfo): number { return f.offsetY + (umToMm(y) - umToMm(f.bbox.minY)) * f.scale; }
 
-function drawRing(pdf: jsPDF, ring: Ring, f: FrameInfo): void {
-  if (ring.length < 2) return;
-  for (let i = 0; i < ring.length; i++) {
-    const a = ring[i];
-    const b = ring[(i + 1) % ring.length];
-    pdf.line(wx(a.x, f), wy(a.y, f), wx(b.x, f), wy(b.y, f));
-  }
+function traceRing(f: FrameInfo, ring: Ring): void {
+  ring.forEach((p, i) => {
+    if (i === 0) f.pdf.moveTo(wx(p.x, f), wy(p.y, f));
+    else f.pdf.lineTo(wx(p.x, f), wy(p.y, f));
+  });
+  f.pdf.close();
 }
 
 function drawShapes(f: FrameInfo, shapes: Polygon[], layers: Layer[]): void {
   const layerMap = new Map(layers.map(l => [l.name, l]));
-  for (const s of shapes) {
-    if (!isLayerShown(layerMap, s.layer)) continue;
+  const shown = shapes.filter(s => isLayerShown(layerMap, s.layer) && s.outer.length >= 2);
+
+  // Tint the apertures first, so that no fill covers an outline. Holes stay white.
+  for (const s of shown) {
     const layer = layerMap.get(s.layer);
-    f.pdf.setDrawColor(layer?.color ?? '#000000');
-    f.pdf.setLineWidth(0.15);
+    if (!layer?.isAperture) continue;
+    f.pdf.setFillColor(fillTint(layer.color, f.mode));
+    for (const ring of [s.outer, ...s.holes]) traceRing(f, ring);
+    f.pdf.fillEvenOdd();
+  }
+
+  f.pdf.setLineWidth(0.15);
+  for (const s of shown) {
+    const layer = layerMap.get(s.layer);
+    f.pdf.setDrawColor(f.ink(layer?.color ?? '#000000'));
     f.pdf.setLineDashPattern(dashPattern(layer && LINETYPE_PATTERN[layer.linetype], DASH_PX_TO_MM), 0);
-    drawRing(f.pdf, s.outer, f);
-    for (const h of s.holes) drawRing(f.pdf, h, f);
+    for (const ring of [s.outer, ...s.holes]) {
+      traceRing(f, ring);
+      f.pdf.stroke();
+    }
   }
   f.pdf.setLineDashPattern([], 0);
 }
@@ -258,12 +305,12 @@ function dimStyleForScale(scale: number): DimStyle {
   };
 }
 
-function drawDimLabelPdf(f: FrameInfo, label: DimLabel, color: string, fontName: string): void {
+function drawDimLabelPdf(f: FrameInfo, label: DimLabel, color: string): void {
   const { pdf } = f;
   const x = wx(label.center.x, f);
   const y = wy(label.center.y, f);
   pdf.setFontSize(DIM_FONT_PT);
-  pdf.setFont(fontName, 'normal');
+  pdf.setFont(f.fontName, 'normal');
   const textW = pdf.getTextWidth(label.text);
   const w = textW + DIM_LABEL_PAD * 2;
   const h = DIM_FONT_MM * 0.9 + DIM_LABEL_PAD * 2;
@@ -287,14 +334,13 @@ function drawDimensions(
   shapes: Polygon[],
   layers: Layer[],
   unit: 'mm' | 'um',
-  fontName: string,
 ): void {
   const layerMap = new Map(layers.map(l => [l.name, l]));
   const style = dimStyleForScale(f.scale);
   for (const d of dimensions) {
     if (!isLayerShown(layerMap, d.layer)) continue;
     const { p1, p2, frozen } = resolveDimension(d, shapes);
-    const color = frozen ? '#888888' : (layerMap.get(d.layer)?.color ?? '#888888');
+    const color = f.ink(frozen ? '#888888' : (layerMap.get(d.layer)?.color ?? '#888888'));
     const layout = layoutDimension(d.kind, p1, p2, d.offset, shapes, unit, style);
 
     f.pdf.setDrawColor(color);
@@ -303,40 +349,99 @@ function drawDimensions(
     for (const [a, b] of layout.segments) {
       f.pdf.line(wx(a.x, f), wy(a.y, f), wx(b.x, f), wy(b.y, f));
     }
-    if (layout.label) drawDimLabelPdf(f, layout.label, color, fontName);
+    if (layout.label) drawDimLabelPdf(f, layout.label, color);
   }
   f.pdf.setLineDashPattern([], 0);
 }
 
-function drawTitleBar(f: FrameInfo, docName: string, fontName: string, appName: string): void {
-  const { pdf, pageW } = f;
-  pdf.setFontSize(11);
-  pdf.setTextColor('#333333');
-  pdf.setFont('helvetica', 'bold');
-  pdf.text(appName, MARGIN_LR, 8);
-  
-  const appNameWidth = pdf.getTextWidth(appName);
-  if (fontName !== 'helvetica') {
-    pdf.setFont(fontName, 'normal');
-  } else {
-    pdf.setFont('helvetica', 'normal');
-  }
-  pdf.text(docName, MARGIN_LR + appNameWidth + 4, 8);
+function drawAnnotations(f: FrameInfo, annotations: Annotation[], layers: Layer[]): void {
+  const layerMap = new Map(layers.map(l => [l.name, l]));
+  for (const ann of annotations) {
+    if (!ann.text.trim() || !isLayerShown(layerMap, ann.layer)) continue;
 
+    const sizePt = umToMm(ann.heightUm) * f.scale * (72 / 25.4);
+    f.pdf.setFontSize(sizePt);
+    f.pdf.setTextColor(f.ink(layerMap.get(ann.layer)?.color ?? '#aabbdd'));
+    f.pdf.setFont(f.fontName, 'normal');
+
+    for (const line of layoutAnnotation(ann).lines) {
+      f.pdf.text(line.text, wx(line.x, f), wy(line.y, f), { align: 'left', baseline: 'top' });
+    }
+  }
+}
+
+const BLOCK_W = 105;
+const BLOCK_ROW_H = 6;
+/** Column widths of the title block: label, value, label, value. */
+const BLOCK_COLUMNS = [18, 32, 12, 43];
+
+/** Shortens text with an ellipsis until it fits the width at the current font size. */
+function fitText(pdf: jsPDF, text: string, maxW: number): string {
+  if (pdf.getTextWidth(text) <= maxW) return text;
+  const chars = [...text];
+  while (chars.length > 0 && pdf.getTextWidth(`${chars.join('')}...`) > maxW) chars.pop();
+  return `${chars.join('')}...`;
+}
+
+interface BlockCell { label?: string; value: string; span: number; }
+
+function formatNow(): string {
   const now = new Date();
-  const yyyy = now.getFullYear();
-  const mm = String(now.getMonth() + 1).padStart(2, '0');
-  const dd = String(now.getDate()).padStart(2, '0');
-  const hh = String(now.getHours()).padStart(2, '0');
-  const min = String(now.getMinutes()).padStart(2, '0');
-  const dateTimeStr = `${yyyy}-${mm}-${dd} ${hh}:${min}`;
-  
-  pdf.setFont('helvetica', 'normal');
-  pdf.text(dateTimeStr, pageW - MARGIN_LR, 8, { align: 'right' });
-  
-  pdf.setDrawColor('#888888');
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} `
+    + `${pad(now.getHours())}:${pad(now.getMinutes())}`;
+}
+
+/** Draws the title block in the bottom right corner of the page. */
+function drawTitleBlock(f: FrameInfo, state: AppState, docName: string, appName: string): void {
+  const { pdf } = f;
+  const unit = state.displayUnit;
+  const summary = summarizeApertures(state.shapes, state.layers);
+  // `span` counts the columns a cell covers, including its label column.
+  const rows: BlockCell[][] = [
+    [{ label: 'Drawing', value: docName, span: 4 }],
+    [
+      { label: 'Scale', value: formatScaleRatio(f.scale), span: 2 },
+      { label: 'Unit', value: unit === 'um' ? 'µm' : 'mm', span: 2 },
+    ],
+  ];
+  if (summary) {
+    const size = `${UnitConverter.formatOutput(summary.widthUm, unit)} × `
+      + UnitConverter.formatOutput(summary.heightUm, unit, true);
+    rows.push([
+      { label: 'Apertures', value: String(summary.count), span: 2 },
+      { label: 'Size', value: size, span: 2 },
+    ]);
+  }
+  rows.push([{ label: 'Date', value: formatNow(), span: 2 }, { value: appName, span: 2 }]);
+
+  const left = f.pageW - MARGIN - BLOCK_W;
+  let y = f.pageH - MARGIN - rows.length * BLOCK_ROW_H;
+  pdf.setDrawColor(f.ink('#888888'));
   pdf.setLineWidth(0.2);
-  pdf.line(MARGIN_LR, TITLE_H - 2, pageW - MARGIN_LR, TITLE_H - 2);
+  pdf.setFont(f.fontName, 'normal');
+
+  for (const row of rows) {
+    let x = left;
+    let column = 0;
+    for (const cell of row) {
+      const widths = BLOCK_COLUMNS.slice(column, column + cell.span);
+      const cellW = widths.reduce((sum, w) => sum + w, 0);
+      pdf.rect(x, y, cellW, BLOCK_ROW_H, 'S');
+      const labelW = cell.label ? widths[0] : 0;
+      if (cell.label) {
+        pdf.setFontSize(7);
+        pdf.setTextColor(f.ink('#666666'));
+        pdf.text(cell.label, x + 1.5, y + BLOCK_ROW_H / 2, { baseline: 'middle' });
+      }
+      pdf.setFontSize(8);
+      pdf.setTextColor(f.ink('#222222'));
+      pdf.text(fitText(pdf, cell.value, cellW - labelW - 3), x + labelW + 1.5, y + BLOCK_ROW_H / 2, { baseline: 'middle' });
+      x += cellW;
+      column += cell.span;
+    }
+    y += BLOCK_ROW_H;
+  }
 }
 
 export function pickScaleBarWorldMm(scale: number): number {
@@ -347,128 +452,109 @@ export function pickScaleBarWorldMm(scale: number): number {
   return best;
 }
 
-function drawFooter(f: FrameInfo, layers: Layer[], unit: 'mm' | 'um', fontName: string): void {
+const LEGEND_ROWS = 3;
+const LEGEND_ROW_H = 5;
+
+/** Draws the layer legend and the scale bar to the left of the title block. */
+function drawLegendAndScaleBar(f: FrameInfo, layers: Layer[], unit: 'mm' | 'um'): void {
   const { pdf, pageW, pageH } = f;
-  const y = pageH - FOOTER_H + 4;
-  pdf.setDrawColor('#888888');
-  pdf.setLineWidth(0.2);
-  pdf.line(MARGIN_LR, pageH - FOOTER_H + 1, pageW - MARGIN_LR, pageH - FOOTER_H + 1);
+  const right = pageW - MARGIN - BLOCK_W - 4;
+  const top = pageH - FOOTER_H + 5;
 
-  let x = MARGIN_LR;
+  pdf.setFont(f.fontName, 'normal');
   pdf.setFontSize(8);
-  pdf.setTextColor('#333333');
-  if (fontName !== 'helvetica') {
-    pdf.setFont(fontName, 'normal');
-  } else {
-    pdf.setFont('helvetica', 'normal');
+  pdf.setTextColor(f.ink('#333333'));
+  const shown = layers.filter(l => l.visible);
+  let x = MARGIN;
+  let row = 0;
+  for (let i = 0; i < shown.length; i++) {
+    const layer = shown[i];
+    const name = fitText(pdf, layer.isAperture ? `${layer.name} [A]` : layer.name, right - MARGIN - 4);
+    const entryW = 4 + pdf.getTextWidth(name) + 5;
+    if (row < LEGEND_ROWS - 1 && x > MARGIN && x + entryW > right) {
+      x = MARGIN;
+      row++;
+    }
+    // Keep room on the last row for the count of layers left out.
+    const reserved = i < shown.length - 1 ? 15 : 0;
+    if (row === LEGEND_ROWS - 1 && x + entryW + reserved > right) {
+      pdf.text(`+${shown.length - i} more`, x, top + row * LEGEND_ROW_H, { baseline: 'middle' });
+      break;
+    }
+    const y = top + row * LEGEND_ROW_H;
+    pdf.setFillColor(f.ink(layer.color));
+    pdf.rect(x, y - 1.5, 3, 3, 'F');
+    pdf.text(name, x + 4, y, { baseline: 'middle' });
+    x += entryW;
   }
-  for (const l of layers.filter(l => l.visible)) {
-    pdf.setFillColor(l.color);
-    pdf.rect(x, y - 2, 3, 3, 'F');
-    pdf.text(l.name, x + 4, y + 0.5);
-    x += 4 + pdf.getTextWidth(l.name) + 5;
-    if (x > pageW * 0.65) break;
-  }
-
-  const scaleText = `Scale ${formatScaleRatio(f.scale)}`;
-  pdf.setFontSize(9);
-  pdf.text(scaleText, pageW - MARGIN_LR, y + 1, { align: 'right' });
 
   const barWorldMm = pickScaleBarWorldMm(f.scale);
   const barPaperMm = barWorldMm * f.scale;
-  const barX = pageW - MARGIN_LR - barPaperMm;
-  const barY = y + 6;
+  const barY = pageH - MARGIN - 5;
   pdf.setDrawColor('#000000');
   pdf.setLineWidth(0.3);
-  pdf.line(barX, barY, barX + barPaperMm, barY);
-  pdf.line(barX, barY - 1, barX, barY + 1);
-  pdf.line(barX + barPaperMm, barY - 1, barX + barPaperMm, barY + 1);
+  pdf.line(MARGIN, barY, MARGIN + barPaperMm, barY);
+  pdf.line(MARGIN, barY - 1, MARGIN, barY + 1);
+  pdf.line(MARGIN + barPaperMm, barY - 1, MARGIN + barPaperMm, barY + 1);
   pdf.setFontSize(7);
-  pdf.text(formatBarLabel(barWorldMm, unit), barX + barPaperMm / 2, barY + 3.5, { align: 'center' });
+  pdf.text(formatBarLabel(barWorldMm, unit), MARGIN + barPaperMm / 2, barY + 3.5, { align: 'center' });
 }
 
-function drawAnnotations(f: FrameInfo, annotations: Annotation[], layers: Layer[], fontName: string): void {
-  const layerMap = new Map(layers.map(l => [l.name, l]));
-  for (const ann of annotations) {
-    if (!ann.text.trim() || !isLayerShown(layerMap, ann.layer)) continue;
+export interface PdfOptions { colorMode?: ColorMode; }
 
-    const color = layerMap.get(ann.layer)?.color ?? '#aabbdd';
-    const sizePt = umToMm(ann.heightUm) * f.scale * (72 / 25.4);
-
-    f.pdf.setFontSize(sizePt);
-    f.pdf.setTextColor(color);
-    f.pdf.setFont(fontName, 'normal');
-
-    for (const line of layoutAnnotation(ann).lines) {
-      f.pdf.text(line.text, wx(line.x, f), wy(line.y, f), { align: 'left', baseline: 'top' });
-    }
-  }
-}
-
-export async function buildPdf(state: AppState, docName: string, appName = 'StencilDesigner3'): Promise<jsPDF | null> {
-  const bbox = computeBBox(state.shapes, state.dimensions, state.layers, state.annotations);
-  if (!bbox) return null;
+export async function buildPdf(
+  state: AppState, docName: string, appName = 'StencilDesigner3', options: PdfOptions = {},
+): Promise<jsPDF | null> {
+  if (!computeBBox(state.shapes, state.dimensions, state.layers, state.annotations)) return null;
+  const title = docName || 'Untitled';
 
   // 1. Detect if any text to render contains Japanese
-  let hasJp = containsJapanese(docName);
-  if (!hasJp) {
-    const visibleLayers = new Set(state.layers.filter(l => l.visible).map(l => l.name));
-    for (const a of state.annotations) {
-      if (visibleLayers.has(a.layer) && containsJapanese(a.text)) {
-        hasJp = true;
-        break;
-      }
-    }
-    if (!hasJp) {
-      for (const l of state.layers) {
-        if (l.visible && containsJapanese(l.name)) {
-          hasJp = true;
-          break;
-        }
-      }
-    }
-  }
+  const layerMap = new Map(state.layers.map(l => [l.name, l]));
+  const hasJp = state.displayUnit === 'um'
+    || containsJapanese(title)
+    || state.layers.some(l => l.visible && containsJapanese(l.name))
+    || state.annotations.some(a => isLayerShown(layerMap, a.layer) && containsJapanese(a.text));
 
-  if (!hasJp && state.displayUnit === 'um') {
-    hasJp = true;
-  }
+  const pdf = new jsPDF({ unit: 'mm', format: 'a4', orientation: 'portrait' });
 
-  // 2. Setup A4 page framework
-  const f = setupFrame(bbox);
-
-  // 3. Dynamic font loading (Japanese support)
+  // 2. Dynamic font loading (Japanese support)
   let activeFont = 'helvetica';
   if (hasJp) {
     const fontBase64 = await loadJpFont();
     if (fontBase64) {
       try {
-        f.pdf.addFileToVFS('NotoSansJP-Regular.ttf', fontBase64);
-        f.pdf.addFont('NotoSansJP-Regular.ttf', 'NotoSansJP', 'normal');
+        pdf.addFileToVFS('NotoSansJP-Regular.ttf', fontBase64);
+        pdf.addFont('NotoSansJP-Regular.ttf', 'NotoSansJP', 'normal');
         activeFont = 'NotoSansJP';
       } catch (err) {
         console.warn('Error adding custom font to jsPDF:', err);
       }
     }
   }
+  pdf.setFont(activeFont, 'normal');
 
-  // Apply font base
-  if (activeFont !== 'helvetica') {
-    f.pdf.setFont(activeFont, 'normal');
-  }
+  // 3. Fit the page to the bounds, measuring the notes with the embedded font
+  const bbox = computeBBox(
+    state.shapes, state.dimensions, state.layers, state.annotations,
+    (line) => pdf.getStringUnitWidth(line),
+  )!;
+  const f = setupFrame(pdf, bbox, activeFont, options.colorMode ?? 'color');
 
   // 4. Drawing elements
-  drawTitleBar(f, docName || 'Untitled', activeFont, appName);
   drawShapes(f, state.shapes, state.layers);
-  drawDimensions(f, state.dimensions, state.shapes, state.layers, state.displayUnit, activeFont);
-  drawAnnotations(f, state.annotations, state.layers, activeFont);
-  drawFooter(f, state.layers, state.displayUnit, activeFont);
+  drawDimensions(f, state.dimensions, state.shapes, state.layers, state.displayUnit);
+  drawAnnotations(f, state.annotations, state.layers);
+  drawTitleBlock(f, state, title, appName);
+  drawLegendAndScaleBar(f, state.layers, state.displayUnit);
 
   return f.pdf;
 }
 
 /** Saves the PDF. Returns null when there is nothing to export, else the list of unsupported characters. */
-export async function downloadPdf(state: AppState, docName: string, filename?: string, appName = 'StencilDesigner3'): Promise<string[] | null> {
-  const pdf = await buildPdf(state, docName, appName);
+export async function downloadPdf(
+  state: AppState, docName: string, filename?: string, appName = 'StencilDesigner3', options: PdfOptions = {},
+): Promise<string[] | null> {
+  const pdf = await buildPdf(state, docName, appName, options);
   if (!pdf) return null;
   pdf.save(filename ?? `${docName || 'stencil'}.pdf`);
   const visible = new Set(state.layers.filter((l) => l.visible).map((l) => l.name));

@@ -33,6 +33,7 @@ import { importDxf, rechainImport, DEFAULT_GAP_TOLERANCE_UM, type ImportResult, 
 import { decodeDxf } from '../dxf/encoding';
 import { downloadDxf } from '../dxf/exporter';
 import { downloadPdf } from '../pdf/exporter';
+import type { ColorMode } from '../core/plot-style';
 import { config } from '../config';
 import { polygonBbox, clonePolygon, translatePolygon } from '../core/geometry';
 import { resolveDimension } from '../core/dimension-resolve';
@@ -368,6 +369,7 @@ export class App {
         case 'import-dwg':     void this.importDwg(); break;
         case 'export-dxf':     this.exportDxf(); break;
         case 'export-pdf':     void this.exportPdf(); break;
+        case 'export-pdf-mono': void this.exportPdf('mono'); break;
       }
     });
     document.getElementById('btn-theme')?.addEventListener('click', () => this.toggleTheme());
@@ -1607,7 +1609,7 @@ export class App {
     downloadDxf(state.shapes, state.layers, state.annotations, state.dimensions, filename, state.displayUnit);
   }
 
-  async exportPdf(): Promise<void> {
+  async exportPdf(colorMode: ColorMode = 'color'): Promise<void> {
     const state = this.history.state;
     const hasAnnotations = state.annotations.some((a) => a.text.trim().length > 0);
     if (state.shapes.length === 0 && state.dimensions.length === 0 && !hasAnnotations) {
@@ -1618,7 +1620,7 @@ export class App {
     const isUntitled = !this.currentDocName || /^Untitled( \d+)?$/.test(this.currentDocName);
     const namePrefix = isUntitled ? (config.defaultFilename || 'stencil') : this.currentDocName;
     const filename = `${namePrefix}.pdf`;
-    const unsupported = await downloadPdf(state, this.currentDocName, filename, config.appName);
+    const unsupported = await downloadPdf(state, this.currentDocName, filename, config.appName, { colorMode });
     if (!unsupported) {
       await this.showMessageModal({ title: 'Export PDF', message: 'No visible content to export. Make at least one layer visible.' });
     } else if (unsupported.length > 0) {

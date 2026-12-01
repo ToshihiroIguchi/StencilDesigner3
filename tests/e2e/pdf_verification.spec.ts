@@ -71,5 +71,11 @@ test('verify PDF export with annotations, date-time, and Japanese text', async (
   const header = buffer.toString('utf8', 0, 5);
   expect(header).toBe('%PDF-');
   
-  console.log('PDF verification E2E test passed successfully! PDF Header:', header);
+  // 5. The monochrome variant downloads a PDF as well
+  await page.click('#btn-file-menu');
+  const [mono] = await Promise.all([
+    page.waitForEvent('download'),
+    page.click('.file-menu-item[data-action="export-pdf-mono"]')
+  ]);
+  expect(fs.readFileSync((await mono.path())!).toString('utf8', 0, 5)).toBe('%PDF-');
 });

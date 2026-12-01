@@ -233,7 +233,7 @@ On Linux, open the port if you share the app and a firewall is active
 | **Boolean ops** | Union (merge), Difference (subtract) via Clipper-lib |
 | **DXF I/O** | Import LWPOLYLINE / LINE entities from DXF; export all shapes as LWPOLYLINE and text notes as MTEXT |
 | **DWG import** | Import DWG drawings (LINE / LWPOLYLINE / POLYLINE / ARC / CIRCLE / ELLIPSE / SPLINE, plus INSERT / MINSERT block expansion) via the bundled GNU LibreDWG (WebAssembly), decoded off the main thread in a Web Worker |
-| **PDF export** | Production-ready vector PDF export (A4 auto-orientation, scale ratio & scale bar, layers, dimensions, notes, Japanese font embedding via Noto Sans JP) |
+| **PDF export** | Vector A4 review drawing in colour or monochrome (standard scale, aperture fills, title block, dimensions, notes, Japanese font embedding via Noto Sans JP) |
 | **DRC** | Minimum aperture check (narrowest passage width), minimum spacing check, overlap detection |
 | **Properties** | Numeric X / Y position and W / H size editing in the right panel |
 | **Grid & Snapping** | Adaptive major grid + 1/5 sub-grid; smart proximity corner-to-corner snapping, vertex/edge/center/midpoint snap, temporary reference point (G / O) |
@@ -377,12 +377,14 @@ Choose **Import DWG…** from the File menu (or drop a `.dwg` file). DWG files a
 Choose **Export DXF** from the File menu to download shapes as `LWPOLYLINE` entities and notes as `MTEXT` entities on their corresponding layers. (DWG export is not supported.)
 
 #### Export as PDF
-Choose **Export as PDF** from the File menu to generate a clean, vector A4 document:
-- Automatically selects portrait or landscape orientation based on drawing aspect ratio.
-- Renders visible shape layers with their configured line types and colors.
-- Embeds linear dimensions, centerlines, arrows, and multi-line notes.
-- Includes a title bar, layer legend, scale ratio, and an adaptive scale bar respecting the chosen display unit (`mm` or `µm`).
-- Dynamically loads and embeds Japanese font support (*Noto Sans JP*) when annotations or layer names contain Japanese characters.
+Choose **Export as PDF** (colour) or **Export as PDF (Monochrome)** from the File menu to generate a vector A4 drawing for review. It is not a 1:1 artwork output.
+- Automatically selects portrait or landscape orientation, and the largest standard scale (1-2-5 series, such as 10:1 or 1:2) that fits.
+- Tints the shapes on aperture layers, leaving holes white; other layers are drawn as outlines with their line types.
+- Darkens colours that would be hard to read on white paper. The monochrome output prints in black with grey aperture fills.
+- Includes linear dimensions, centerlines, arrows, and multi-line notes.
+- Includes a title block (drawing name, scale, unit, aperture count and overall aperture size, date), a layer legend (`[A]` marks aperture layers) and a scale bar.
+- Dynamically loads and embeds Japanese font support (*Noto Sans JP*) when the drawing name, notes or layer names contain Japanese characters.
+- Hidden layers and reference lines are not included.
 
 ### Design Rule Check (DRC)
 
