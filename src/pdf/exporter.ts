@@ -1,5 +1,5 @@
 import { jsPDF } from 'jspdf';
-import type { AppState, Polygon, Dimension, Layer, Ring, Annotation } from '../types';
+import type { AppState, Polygon, Dimension, Layer, Ring, Annotation, ReferenceLine } from '../types';
 import { UnitConverter } from '../core/format';
 import { resolveDimension } from '../core/dimension-resolve';
 import { ARROW_HALF_ANGLE, dimensionLineEnds, layoutDimension, type DimLabel, type DimStyle } from '../core/dimension-layout';
@@ -8,6 +8,7 @@ import { layoutAnnotation } from '../core/annotation-layout';
 import {
   CENTERLINE_PATTERN, LINETYPE_PATTERN, dashPattern, fillTint, isLayerShown, paperColor, type ColorMode,
 } from '../core/plot-style';
+import { pageSize, type Orientation, type PaperSize } from './paper';
 
 function containsJapanese(text: string): boolean {
   return /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff66-\uff9f\u00b5\u03bc]/.test(text);
@@ -99,7 +100,6 @@ async function loadJpFont(): Promise<string | null> {
   return jpFontLoadingPromise;
 }
 
-const A4_W = 210, A4_H = 297;
 const MARGIN = 10;
 /** Height reserved at the bottom of the page for the title block, legend and scale bar. */
 const FOOTER_H = 36;
@@ -123,6 +123,7 @@ export function computeBBox(
   layers: Layer[],
   annotations?: Annotation[],
   measureEm?: (line: string) => number,
+  references: ReferenceLine[] = [],
 ): BBox | null {
   const layerMap = new Map(layers.map(l => [l.name, l]));
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
@@ -142,6 +143,10 @@ export function computeBBox(
       for (const p of ring) expand(p.x, p.y);
     }
   }
+  for (const line of references) {
+    if (!isLayerShown(layerMap, line.layer)) continue;
+    for (const p of line.points) expand(p.x, p.y);
+  }
   for (const d of dimensions) {
     if (!isLayerShown(layerMap, d.layer)) continue;
     const { p1, p2 } = resolveDimension(d, shapes);
@@ -156,25 +161,22 @@ export function computeBBox(
   return any ? { minX, minY, maxX, maxY } : null;
 }
 
-type Orientation = 'portrait' | 'landscape';
-
 /** The area of the page that holds the drawing, in mm. */
-function drawingArea(orientation: Orientation): { x: number; y: number; w: number; h: number } {
-  const pageW = orientation === 'portrait' ? A4_W : A4_H;
-  const pageH = orientation === 'portrait' ? A4_H : A4_W;
-  return { x: MARGIN, y: MARGIN, w: pageW - 2 * MARGIN, h: pageH - MARGIN - FOOTER_H };
+function drawingArea(paper: PaperSize, orientation: Orientation): { x: number; y: number; w: number; h: number } {
+  const page = pageSize(paper, orientation);
+  return { x: MARGIN, y: MARGIN, w: page.w - 2 * MARGIN, h: page.h - MARGIN - FOOTER_H };
 }
 
 /** The largest magnification at which the bounds fit the drawing area. */
-function fitScale(bbox: BBox, orientation: Orientation): number {
-  const area = drawingArea(orientation);
+function fitScale(bbox: BBox, paper: PaperSize, orientation: Orientation): number {
+  const area = drawingArea(paper, orientation);
   const w = umToMm(bbox.maxX - bbox.minX) || 1;
   const h = umToMm(bbox.maxY - bbox.minY) || 1;
   return Math.min((area.w - 2 * LABEL_MARGIN) / w, (area.h - 2 * LABEL_MARGIN) / h);
 }
 
-export function pickOrientation(bbox: BBox): Orientation {
-  return fitScale(bbox, 'landscape') > fitScale(bbox, 'portrait') ? 'landscape' : 'portrait';
+export function pickOrientation(bbox: BBox, paper: PaperSize = 'a4'): Orientation {
+  return fitScale(bbox, paper, 'landscape') > fitScale(bbox, paper, 'portrait') ? 'landscape' : 'portrait';
 }
 
 /** The largest drawing scale of the 1-2-5 series (10:1, 5:1, 1:1, 1:2, ...) not above `fit`. */
@@ -216,8 +218,9 @@ export function summarizeApertures(shapes: Polygon[], layers: Layer[]): Aperture
 /** Everything the drawing routines need about the page being written. */
 interface FrameInfo {
   pdf: jsPDF;
-  pageW: number; pageH: number;
+  paper: PaperSize;
   orientation: Orientation;
+  pageW: number; pageH: number;
   scale: number;
   offsetX: number; offsetY: number;
   bbox: BBox;
@@ -227,22 +230,20 @@ interface FrameInfo {
   mode: ColorMode;
 }
 
-function setupFrame(pdf: jsPDF, bbox: BBox, fontName: string, mode: ColorMode): FrameInfo {
-  const orientation = pickOrientation(bbox);
+function setupFrame(pdf: jsPDF, bbox: BBox, paper: PaperSize, fontName: string, mode: ColorMode): FrameInfo {
+  const orientation = pickOrientation(bbox, paper);
   // The document starts as a portrait page; replace it when the drawing is wider.
   if (orientation === 'landscape') {
-    pdf.addPage('a4', orientation);
+    pdf.addPage(paper, orientation);
     pdf.deletePage(1);
   }
-  const area = drawingArea(orientation);
-  const scale = pickStandardScale(fitScale(bbox, orientation));
+  const area = drawingArea(paper, orientation);
+  const scale = pickStandardScale(fitScale(bbox, paper, orientation));
   const offsetX = area.x + (area.w - umToMm(bbox.maxX - bbox.minX) * scale) / 2;
   const offsetY = area.y + (area.h - umToMm(bbox.maxY - bbox.minY) * scale) / 2;
+  const { w: pageW, h: pageH } = pageSize(paper, orientation);
   return {
-    pdf,
-    pageW: orientation === 'portrait' ? A4_W : A4_H,
-    pageH: orientation === 'portrait' ? A4_H : A4_W,
-    orientation, scale, offsetX, offsetY, bbox, fontName, mode,
+    pdf, paper, orientation, pageW, pageH, scale, offsetX, offsetY, bbox, fontName, mode,
     ink: (color) => paperColor(color, mode),
   };
 }
@@ -258,7 +259,23 @@ function traceRing(f: FrameInfo, ring: Ring): void {
   f.pdf.close();
 }
 
-function drawShapes(f: FrameInfo, shapes: Polygon[], layers: Layer[]): void {
+/** Underlay lines are printed gray in both colour modes, to set them apart from shapes. */
+const REFERENCE_COLOR = '#999999';
+
+function drawReferences(f: FrameInfo, references: ReferenceLine[], layerMap: Map<string, Layer>): void {
+  f.pdf.setDrawColor(REFERENCE_COLOR);
+  f.pdf.setLineWidth(0.08);
+  for (const line of references) {
+    if (!isLayerShown(layerMap, line.layer)) continue;
+    line.points.forEach((p, i) => {
+      if (i === 0) f.pdf.moveTo(wx(p.x, f), wy(p.y, f));
+      else f.pdf.lineTo(wx(p.x, f), wy(p.y, f));
+    });
+    f.pdf.stroke();
+  }
+}
+
+function drawShapes(f: FrameInfo, shapes: Polygon[], layers: Layer[], references: ReferenceLine[]): void {
   const layerMap = new Map(layers.map(l => [l.name, l]));
   const shown = shapes.filter(s => isLayerShown(layerMap, s.layer) && s.outer.length >= 2);
 
@@ -270,6 +287,8 @@ function drawShapes(f: FrameInfo, shapes: Polygon[], layers: Layer[]): void {
     for (const ring of [s.outer, ...s.holes]) traceRing(f, ring);
     f.pdf.fillEvenOdd();
   }
+
+  drawReferences(f, references, layerMap);
 
   f.pdf.setLineWidth(0.15);
   for (const s of shown) {
@@ -333,7 +352,7 @@ function drawDimLabelPdf(f: FrameInfo, label: DimLabel, color: string): void {
 
 /** Whether a box in world µm lies inside the drawing area of the page. */
 function isOnPage(f: FrameInfo, box: LabelBox): boolean {
-  const area = drawingArea(f.orientation);
+  const area = drawingArea(f.paper, f.orientation);
   return wx(box.minX, f) >= area.x && wx(box.maxX, f) <= area.x + area.w
     && wy(box.minY, f) >= area.y && wy(box.maxY, f) <= area.y + area.h;
 }
@@ -527,12 +546,21 @@ function drawLegendAndScaleBar(f: FrameInfo, layers: Layer[], unit: 'mm' | 'um')
   pdf.text(formatBarLabel(barWorldMm, unit), MARGIN + barPaperMm / 2, barY + 3.5, { align: 'center' });
 }
 
-export interface PdfOptions { colorMode?: ColorMode; }
+export interface PdfOptions {
+  colorMode?: ColorMode;
+  paper?: PaperSize;
+  includeReferences?: boolean;
+}
 
 export async function buildPdf(
   state: AppState, docName: string, appName = 'StencilDesigner3', options: PdfOptions = {},
 ): Promise<jsPDF | null> {
-  if (!computeBBox(state.shapes, state.dimensions, state.layers, state.annotations)) return null;
+  const paper = options.paper ?? 'a4';
+  const references = options.includeReferences ? state.references : [];
+  const boundsWith = (measureEm?: (line: string) => number) => computeBBox(
+    state.shapes, state.dimensions, state.layers, state.annotations, measureEm, references,
+  );
+  if (!boundsWith()) return null;
   const title = docName || 'Untitled';
 
   // 1. Detect if any text to render contains Japanese
@@ -542,7 +570,7 @@ export async function buildPdf(
     || state.layers.some(l => l.visible && containsJapanese(l.name))
     || state.annotations.some(a => isLayerShown(layerMap, a.layer) && containsJapanese(a.text));
 
-  const pdf = new jsPDF({ unit: 'mm', format: 'a4', orientation: 'portrait' });
+  const pdf = new jsPDF({ unit: 'mm', format: paper, orientation: 'portrait' });
 
   // 2. Dynamic font loading (Japanese support)
   let activeFont = 'helvetica';
@@ -561,14 +589,11 @@ export async function buildPdf(
   pdf.setFont(activeFont, 'normal');
 
   // 3. Fit the page to the bounds, measuring the notes with the embedded font
-  const bbox = computeBBox(
-    state.shapes, state.dimensions, state.layers, state.annotations,
-    (line) => pdf.getStringUnitWidth(line),
-  )!;
-  const f = setupFrame(pdf, bbox, activeFont, options.colorMode ?? 'color');
+  const bbox = boundsWith((line) => pdf.getStringUnitWidth(line))!;
+  const f = setupFrame(pdf, bbox, paper, activeFont, options.colorMode ?? 'color');
 
   // 4. Drawing elements
-  drawShapes(f, state.shapes, state.layers);
+  drawShapes(f, state.shapes, state.layers, references);
   drawDimensions(f, state.dimensions, state.shapes, state.layers, state.displayUnit);
   drawAnnotations(f, state.annotations, state.layers);
   drawTitleBlock(f, state, title, appName);

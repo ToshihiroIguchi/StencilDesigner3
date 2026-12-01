@@ -233,7 +233,7 @@ On Linux, open the port if you share the app and a firewall is active
 | **Boolean ops** | Union (merge), Difference (subtract) via Clipper-lib |
 | **DXF I/O** | Import LWPOLYLINE / LINE entities from DXF; export all shapes as LWPOLYLINE and text notes as MTEXT |
 | **DWG import** | Import DWG drawings (LINE / LWPOLYLINE / POLYLINE / ARC / CIRCLE / ELLIPSE / SPLINE, plus INSERT / MINSERT block expansion) via the bundled GNU LibreDWG (WebAssembly), decoded off the main thread in a Web Worker |
-| **PDF export** | Vector A4 review drawing in colour or monochrome (standard scale, aperture fills, title block, dimensions, notes, Japanese font embedding via Noto Sans JP) |
+| **PDF export** | Vector A4 / A3 review drawing (standard scale, aperture fills, title block, dimensions, notes, Japanese font embedding via Noto Sans JP) and 1:1 artwork |
 | **DRC** | Minimum aperture check (narrowest passage width), minimum spacing check, overlap detection |
 | **Properties** | Numeric X / Y position and W / H size editing in the right panel |
 | **Grid & Snapping** | Adaptive major grid + 1/5 sub-grid; smart proximity corner-to-corner snapping, vertex/edge/center/midpoint snap, temporary reference point (G / O) |
@@ -364,7 +364,7 @@ A DXF or DWG import opens in a **new document** named after the file, so the cur
 
 **Hidden objects:** objects set invisible in the drawing, such as the inactive states of dynamic blocks, are not imported. Check **Also import hidden objects** in the import dialog to include them. (Hidden or frozen layers are imported as hidden layers.)
 
-**Reference lines:** lines that do not close into a shape, and outlines too degenerate to become one, can be imported as reference lines (on by default in the import dialog). They are displayed and can be snapped to, but are not exported to DXF or PDF, not checked by the DRC, and cannot be edited. Use the **Reference Lines** panel to hide or remove them.
+**Reference lines:** lines that do not close into a shape, and outlines too degenerate to become one, can be imported as reference lines (on by default in the import dialog). They are displayed and can be snapped to, but are not exported to DXF (the PDF review drawing can include them), not checked by the DRC, and cannot be edited. Use the **Reference Lines** panel to hide or remove them.
 
 #### Import DXF
 Choose **Import DXF…** from the File menu (or drop a `.dxf` file).
@@ -377,14 +377,23 @@ Choose **Import DWG…** from the File menu (or drop a `.dwg` file). DWG files a
 Choose **Export DXF** from the File menu to download shapes as `LWPOLYLINE` entities and notes as `MTEXT` entities on their corresponding layers. The file uses the AutoCAD 2007 format (`AC1021`, UTF-8). (DWG export is not supported.)
 
 #### Export as PDF
-Choose **Export as PDF** (colour) or **Export as PDF (Monochrome)** from the File menu to generate a vector A4 drawing for review. It is not a 1:1 artwork output.
-- Automatically selects portrait or landscape orientation, and the largest standard scale (1-2-5 series, such as 10:1 or 1:2) that fits.
+Choose **Export as PDF…** from the File menu and pick the output and paper size (A4 or A3). The page orientation is automatic, and the dialog remembers the last choices.
+
+**Review drawing** (colour or monochrome):
+- Uses the largest standard scale (1-2-5 series, such as 10:1 or 1:2) that fits the page.
 - Tints the shapes on aperture layers, leaving holes white; other layers are drawn as outlines with their line types.
 - Darkens colours that would be hard to read on white paper. The monochrome output prints in black with grey aperture fills.
-- Includes linear dimensions, centerlines, arrows, and multi-line notes.
+- Includes linear dimensions, centerlines, arrows, and multi-line notes. Dimension labels that would cover each other are moved apart.
 - Includes a title block (drawing name, scale, unit, aperture count and overall aperture size, date), a layer legend (`[A]` marks aperture layers) and a scale bar.
+- Optionally includes reference lines, in grey.
 - Dynamically loads and embeds Japanese font support (*Noto Sans JP*) when the drawing name, notes or layer names contain Japanese characters.
-- Hidden layers and reference lines are not included.
+
+**1:1 artwork:**
+- Draws only the shapes on visible aperture layers, in solid black at actual size, centred on one page with a 5 mm margin. Drawings that do not fit are not exported.
+- Optionally negative (white apertures on black) and mirrored.
+- Print at actual size (100%) and measure the output: the accuracy depends on the printer.
+
+Hidden layers are not included.
 
 ### Design Rule Check (DRC)
 

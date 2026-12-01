@@ -4,6 +4,7 @@ import {
   pickScaleBarWorldMm, formatBarLabel, pickStandardScale, summarizeApertures,
   buildPdf,
 } from '../../src/pdf/exporter';
+import { buildArtworkPdf } from '../../src/pdf/artwork';
 import type { AppState, Polygon, Layer, Dimension } from '../../src/types';
 import { createDefaultState } from '../../src/types';
 
@@ -285,5 +286,85 @@ describe('buildPdf — review drawing', () => {
     const content = pdf.output();
     expect(content).toContain('more)');
     expect(content).not.toContain('(LAYER_39)');
+  });
+});
+
+describe('buildPdf \u2014 paper and reference lines', () => {
+  const state: AppState = {
+    ...createDefaultState(),
+    shapes: [mkRectShape('s1', 0, 0, 100_000, 10_000)],
+    layers: [mkLayer('0')],
+    references: [{ id: 'r', layer: '0', points: [{ x: 0, y: 0 }, { x: 0, y: 900_000 }] }],
+    displayUnit: 'mm',
+  };
+
+  it('writes an A3 page', async () => {
+    const pdf = (await buildPdf(state, 'A3', 'App', { paper: 'a3' }))!;
+    expect(pdf.internal.pageSize.getWidth()).toBeCloseTo(420, 0);
+    expect(pdf.getNumberOfPages()).toBe(1);
+  });
+
+  it('fits reference lines only when they are included', async () => {
+    const without = (await buildPdf(state, 'Refs', 'App'))!;
+    const withRefs = (await buildPdf(state, 'Refs', 'App', { includeReferences: true }))!;
+    expect(without.output()).toContain('(2:1)');
+    expect(withRefs.output()).toContain('(1:5)');
+  });
+
+  it('exports reference lines alone only when they are included', async () => {
+    const only: AppState = { ...state, shapes: [] };
+    expect(await buildPdf(only, 'Refs')).toBeNull();
+    expect(await buildPdf(only, 'Refs', 'App', { includeReferences: true })).not.toBeNull();
+  });
+});
+
+describe('buildArtworkPdf', () => {
+  const state: AppState = {
+    ...createDefaultState(),
+    shapes: [mkRectShape('s1', 1000, 2000, 10_001, 5000), mkRectShape('frame', 0, 0, 900_000, 900_000, 'FRAME')],
+    layers: [mkLayer('0'), { ...mkLayer('FRAME'), isAperture: false }],
+  };
+  const options = { paper: 'a4' as const, negative: false, mirror: false };
+  /** X coordinates of the path starts and line ends in the page content, in mm. */
+  const pathX = (content: string) => [...content.matchAll(/^([\d.]+) [\d.]+ [ml]$/gm)]
+    .map((m) => (Number(m[1]) * 25.4) / 72);
+  const pdfOf = (result: ReturnType<typeof buildArtworkPdf>) => {
+    if (!('pdf' in result)) throw new Error(result.error);
+    return result.pdf.output();
+  };
+
+  it('draws apertures at 1:1, centred, to within a micrometre', () => {
+    const xs = pathX(pdfOf(buildArtworkPdf(state, options)));
+    expect(xs).toHaveLength(4);
+    expect(Math.max(...xs) - Math.min(...xs)).toBeCloseTo(10.001, 3);
+    expect((Math.max(...xs) + Math.min(...xs)) / 2).toBeCloseTo(105, 3);
+  });
+
+  it('draws no text and asks for unscaled printing', () => {
+    const content = pdfOf(buildArtworkPdf(state, options));
+    expect(content).not.toContain(' Tj');
+    expect(content).toContain('/PrintScaling /None');
+  });
+
+  it('mirrors left to right', () => {
+    const triangle: AppState = {
+      ...state,
+      shapes: [{ ...state.shapes[0], outer: state.shapes[0].outer.slice(0, 3) }],
+    };
+    const normal = pathX(pdfOf(buildArtworkPdf(triangle, options)));
+    const mirrored = pathX(pdfOf(buildArtworkPdf(triangle, { ...options, mirror: true })));
+    mirrored.forEach((x, i) => expect(x).toBeCloseTo(210 - normal[i], 3));
+  });
+
+  it('fills a black background for the negative', () => {
+    const content = pdfOf(buildArtworkPdf(state, { ...options, negative: true }));
+    expect(content).toMatch(/0\.? g\n[\s\S]*re\nf[\s\S]*1\.? g\n/);
+  });
+
+  it('reports drawings without apertures and drawings too large for the paper', () => {
+    expect(buildArtworkPdf({ ...state, shapes: [state.shapes[1]] }, options)).toEqual({ error: 'empty' });
+    const large: AppState = { ...state, shapes: [mkRectShape('big', 0, 0, 350_000, 100_000)] };
+    expect(buildArtworkPdf(large, options)).toEqual({ error: 'too-large', widthUm: 350_000, heightUm: 100_000 });
+    expect(buildArtworkPdf(large, { ...options, paper: 'a3' })).toHaveProperty('pdf');
   });
 });

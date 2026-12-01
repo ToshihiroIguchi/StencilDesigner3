@@ -23,7 +23,7 @@ import {
   ImportBatchCommand,
   RemoveReferencesCommand,
 } from '../state/commands';
-import { loadPrefs } from '../state/autosave';
+import { loadPrefs, savePrefs } from '../state/autosave';
 import {
   listDocs, loadDoc, saveDoc, createDoc, deleteDoc, renameDoc,
   getCurrentDocId, setCurrentDocId,
@@ -33,7 +33,7 @@ import { importDxf, rechainImport, DEFAULT_GAP_TOLERANCE_UM, type ImportResult, 
 import { decodeDxf } from '../dxf/encoding';
 import { downloadDxf } from '../dxf/exporter';
 import { downloadPdf } from '../pdf/exporter';
-import type { ColorMode } from '../core/plot-style';
+import { buildArtworkPdf } from '../pdf/artwork';
 import { config } from '../config';
 import { polygonBbox, clonePolygon, translatePolygon } from '../core/geometry';
 import { resolveDimension } from '../core/dimension-resolve';
@@ -44,6 +44,7 @@ import { dedupePoints, hiddenLayerNames, referenceBbox, referenceIndex, visibleR
 import {
   showMessageModal as showMessageModalImpl,
   showDuplicateModal as showDuplicateModalImpl,
+  showPdfModal,
   type MessageModalOptions,
 } from './modals';
 import {
@@ -369,7 +370,6 @@ export class App {
         case 'import-dwg':     void this.importDwg(); break;
         case 'export-dxf':     this.exportDxf(); break;
         case 'export-pdf':     void this.exportPdf(); break;
-        case 'export-pdf-mono': void this.exportPdf('mono'); break;
       }
     });
     document.getElementById('btn-theme')?.addEventListener('click', () => this.toggleTheme());
@@ -1609,18 +1609,41 @@ export class App {
     downloadDxf(state.shapes, state.layers, state.annotations, state.dimensions, filename, state.displayUnit);
   }
 
-  async exportPdf(colorMode: ColorMode = 'color'): Promise<void> {
-    const state = this.history.state;
-    const hasAnnotations = state.annotations.some((a) => a.text.trim().length > 0);
-    if (state.shapes.length === 0 && state.dimensions.length === 0 && !hasAnnotations) {
+  async exportPdf(): Promise<void> {
+    const before = this.history.state;
+    const hasContent = before.shapes.length > 0 || before.dimensions.length > 0 || before.references.length > 0
+      || before.annotations.some((a) => a.text.trim().length > 0);
+    if (!hasContent) {
       await this.showMessageModal({ title: 'Export PDF', message: 'Nothing to export.' });
       return;
     }
+    const prefs = await loadPrefs();
+    const settings = await showPdfModal(prefs.pdfExport, before.references.length > 0);
+    if (!settings) return;
+    void savePrefs({ pdfExport: settings });
+
+    const state = this.history.state;
     // For default names (e.g. Untitled), use the configured default filename
     const isUntitled = !this.currentDocName || /^Untitled( \d+)?$/.test(this.currentDocName);
     const namePrefix = isUntitled ? (config.defaultFilename || 'stencil') : this.currentDocName;
-    const filename = `${namePrefix}.pdf`;
-    const unsupported = await downloadPdf(state, this.currentDocName, filename, config.appName, { colorMode });
+
+    if (settings.type === 'artwork') {
+      const result = buildArtworkPdf(state, settings);
+      if ('pdf' in result) {
+        result.pdf.save(`${namePrefix}-artwork.pdf`);
+        return;
+      }
+      const size = (um: number) => UnitConverter.formatOutput(um, state.displayUnit, true);
+      await this.showMessageModal({
+        title: 'Export PDF',
+        message: result.error === 'empty'
+          ? 'No visible shapes on aperture layers. Mark at least one layer as aperture using the "A" button in the Layers panel.'
+          : `The apertures (${size(result.widthUm)} \u00d7 ${size(result.heightUm)}) do not fit the paper at 1:1.`,
+      });
+      return;
+    }
+
+    const unsupported = await downloadPdf(state, this.currentDocName, `${namePrefix}.pdf`, config.appName, settings);
     if (!unsupported) {
       await this.showMessageModal({ title: 'Export PDF', message: 'No visible content to export. Make at least one layer visible.' });
     } else if (unsupported.length > 0) {
