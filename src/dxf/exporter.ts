@@ -1,7 +1,8 @@
 import { sanitizeLineweight } from '../core/lineweight';
 import { DIMENSIONS_LAYER, type Polygon, type Ring, type Layer, type Annotation, type Dimension, type Point } from '../types';
 import { resolveDimension } from '../core/dimension-resolve';
-import { UnitConverter } from '../core/format';
+import { ARROW_HALF_ANGLE, layoutDimension, type DimLabel, type DimStyle } from '../core/dimension-layout';
+import { LINE_RATIO } from '../core/annotation-layout';
 import { nearestAci } from './aci';
 
 function umToMm(v: number): number { return v / 1000; }
@@ -33,7 +34,7 @@ function writeMtext(lines: string[], ann: Annotation): void {
   lines.push(`40\n${umToMm(ann.heightUm).toFixed(6)}`);
   lines.push('71\n1');    // attachment: Top Left
   lines.push('73\n2');    // line spacing: Exactly
-  lines.push('44\n1.2'); // line spacing factor — matches renderer lineHeight * 1.2
+  lines.push(`44\n${LINE_RATIO}`); // line spacing factor
   // DXF group 3 holds continuation chunks (max 250 chars each), group 1 holds the final chunk
   let remaining = content;
   while (remaining.length > 250) {
@@ -67,6 +68,10 @@ export interface DxfExportOptions {
   displayUnit?: 'mm' | 'um';
 }
 
+function roundPoint(p: Point): Point {
+  return { x: Math.round(p.x), y: Math.round(p.y) };
+}
+
 function writeLine(lines: string[], p1: Point, p2: Point, layer: string): void {
   lines.push('0\nLINE');
   lines.push(`8\n${layer}`);
@@ -78,32 +83,24 @@ function writeLine(lines: string[], p1: Point, p2: Point, layer: string): void {
   lines.push('31\n0.0');
 }
 
-function writeArrowhead(lines: string[], tip: Point, angleRad: number, layer: string): void {
-  const arrowLenUm = 1500; // 1.5mm
-  const arrowAngle = Math.PI / 6; // 30 deg
-  const p1: Point = {
-    x: Math.round(tip.x + arrowLenUm * Math.cos(angleRad + arrowAngle)),
-    y: Math.round(tip.y + arrowLenUm * Math.sin(angleRad + arrowAngle)),
-  };
-  const p2: Point = {
-    x: Math.round(tip.x + arrowLenUm * Math.cos(angleRad - arrowAngle)),
-    y: Math.round(tip.y + arrowLenUm * Math.sin(angleRad - arrowAngle)),
-  };
-  writeLine(lines, tip, p1, layer);
-  writeLine(lines, tip, p2, layer);
-}
+/** Dimension decoration sizes in world µm. */
+const DIM_STYLE: DimStyle = {
+  arrowLen: 1500, arrowHalfAngle: ARROW_HALF_ANGLE, extGap: 800, extOver: 800, textGap: 2000, textHeight: 2500,
+};
 
-function writeDimMtext(lines: string[], text: string, xUm: number, yUm: number, heightUm: number, layer: string): void {
-  const content = escapeMtext(text);
+function writeDimMtext(lines: string[], label: DimLabel, layer: string): void {
+  const content = escapeMtext(label.text);
   lines.push('0\nMTEXT');
   lines.push(`8\n${layer}`);
-  lines.push(`10\n${umToMm(xUm).toFixed(6)}`);
-  lines.push(`20\n${umToMm(-yUm).toFixed(6)}`);
+  lines.push(`10\n${umToMm(Math.round(label.center.x)).toFixed(6)}`);
+  lines.push(`20\n${umToMm(-Math.round(label.center.y)).toFixed(6)}`);
   lines.push('30\n0.0');
-  lines.push(`40\n${umToMm(heightUm).toFixed(6)}`);
+  lines.push(`40\n${umToMm(DIM_STYLE.textHeight).toFixed(6)}`);
   lines.push('71\n5'); // attachment: Middle Center
+  // Rotation as an X-axis direction vector: unlike group 50, its unit is unambiguous.
+  if (label.rotation === 90) lines.push('11\n0.0', '21\n1.0', '31\n0.0');
   lines.push('73\n2'); // line spacing: Exactly
-  lines.push('44\n1.2');
+  lines.push(`44\n${LINE_RATIO}`);
   lines.push(`1\n${content}`);
 }
 
@@ -193,43 +190,11 @@ export function exportDxf(
       if (layer && !layer.visible) continue;
       const { p1, p2 } = resolveDimension(dim, polygons);
 
-      if (dim.kind === 'centerline') {
-        writeLine(lines, p1, p2, dim.layer);
-      } else if (dim.kind === 'arrow') {
-        writeLine(lines, p1, p2, dim.layer);
-        const dir = Math.atan2(p1.y - p2.y, p1.x - p2.x);
-        writeArrowhead(lines, p2, dir, dim.layer);
-      } else if (dim.kind === 'linear-h') {
-        const cdy = dim.offset;
-        const e1 = { x: p1.x, y: cdy };
-        const e2 = { x: p2.x, y: cdy };
-        writeLine(lines, p1, e1, dim.layer);
-        writeLine(lines, p2, e2, dim.layer);
-        writeLine(lines, e1, e2, dim.layer);
-
-        const dirX = Math.sign(p2.x - p1.x) || 1;
-        writeArrowhead(lines, e1, dirX > 0 ? 0 : Math.PI, dim.layer);
-        writeArrowhead(lines, e2, dirX > 0 ? Math.PI : 0, dim.layer);
-
-        const label = UnitConverter.formatOutput(Math.abs(p2.x - p1.x), unit, true);
-        const midX = Math.round((p1.x + p2.x) / 2);
-        writeDimMtext(lines, label, midX, cdy, 2500, dim.layer);
-      } else if (dim.kind === 'linear-v') {
-        const cdx = dim.offset;
-        const e1 = { x: cdx, y: p1.y };
-        const e2 = { x: cdx, y: p2.y };
-        writeLine(lines, p1, e1, dim.layer);
-        writeLine(lines, p2, e2, dim.layer);
-        writeLine(lines, e1, e2, dim.layer);
-
-        const dirY = Math.sign(p2.y - p1.y) || 1;
-        writeArrowhead(lines, e1, dirY > 0 ? Math.PI / 2 : -Math.PI / 2, dim.layer);
-        writeArrowhead(lines, e2, dirY > 0 ? -Math.PI / 2 : Math.PI / 2, dim.layer);
-
-        const label = UnitConverter.formatOutput(Math.abs(p2.y - p1.y), unit, true);
-        const midY = Math.round((p1.y + p2.y) / 2);
-        writeDimMtext(lines, label, cdx, midY, 2500, dim.layer);
+      const layout = layoutDimension(dim.kind, p1, p2, dim.offset, polygons, unit, DIM_STYLE);
+      for (const [a, b] of layout.segments) {
+        writeLine(lines, roundPoint(a), roundPoint(b), dim.layer);
       }
+      if (layout.label) writeDimMtext(lines, layout.label, dim.layer);
     }
   }
   lines.push('0\nENDSEC');

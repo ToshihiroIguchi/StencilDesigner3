@@ -212,3 +212,22 @@ describe('exportDxf — dimension export', () => {
     expect(dxf).toContain('4.000 mm');
   });
 });
+
+describe('exportDxf — shared dimension layout', () => {
+  const dim: Dimension = {
+    id: 'd1',
+    kind: 'linear-v',
+    anchor1: { kind: 'free', point: { x: 0, y: 0 } },
+    anchor2: { kind: 'free', point: { x: 0, y: 5000 } },
+    offset: 10000,
+    layer: 'DIMENSIONS',
+    frozen: false,
+  };
+
+  it('leaves a gap at the extension lines and rotates the vertical label', () => {
+    const dxf = exportDxf([rectToPolygon(0, 0, 4000, 5000, '0')], layers, [], [dim]);
+    // The first extension line starts 0.8 mm to the right of the measured edge (x = 4 mm).
+    expect(dxf).toContain('0\nLINE\n8\nDIMENSIONS\n10\n4.800000');
+    expect(dxf).toContain('11\n0.0\n21\n1.0\n31\n0.0');
+  });
+});

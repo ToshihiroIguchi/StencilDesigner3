@@ -1,8 +1,10 @@
-import type { Annotation, Dimension, Point, Polygon, Selection, ViewTransform } from '../types';
+import type { Annotation, Dimension, Polygon, Selection, ViewTransform } from '../types';
 import { canvasToWorld } from '../types';
 import { pointInRing } from '../normalize';
 import { distSqPointToSegment, dist } from './geometry';
 import { resolveDimension } from './dimension-resolve';
+import { dimensionLineEnds } from './dimension-layout';
+import { layoutAnnotation } from './annotation-layout';
 
 /**
  * Hit test at canvas coordinates (px, py).
@@ -91,14 +93,7 @@ export function hitTestDimension(
     const { p1, p2 } = resolveDimension(dim, shapes);
     if (dist(wp, p1) <= r) return { id: dim.id, part: 'p1' };
     if (dist(wp, p2) <= r) return { id: dim.id, part: 'p2' };
-    let ds: Point, de: Point;
-    if (dim.kind === 'centerline' || dim.kind === 'arrow') {
-      ds = p1; de = p2;
-    } else if (dim.kind === 'linear-h') {
-      ds = { x: p1.x, y: dim.offset }; de = { x: p2.x, y: dim.offset };
-    } else {
-      ds = { x: dim.offset, y: p1.y }; de = { x: dim.offset, y: p2.y };
-    }
+    const [ds, de] = dimensionLineEnds(dim.kind, p1, p2, dim.offset);
     if (Math.sqrt(distSqPointToSegment(wp, ds, de)) <= r)
       return { id: dim.id, part: 'dimLine' };
   }
@@ -118,20 +113,12 @@ export function hitTestAnnotation(
   annotations: Annotation[],
   vt: ViewTransform,
 ): AnnHit | null {
-  const CHAR_ASPECT = 0.6; // approximate em width / height ratio
-  const LINE_RATIO = 1.2;
   const wp = canvasToWorld(px, py, vt);
   for (let i = annotations.length - 1; i >= 0; i--) {
     const ann = annotations[i];
     if (!ann.text.trim()) continue;
-    const lines = ann.text.split('\n');
-    const maxChars = Math.max(...lines.map((l) => l.length), 1);
-    const widthUm = maxChars * ann.heightUm * CHAR_ASPECT;
-    const heightUm = lines.length * ann.heightUm * LINE_RATIO;
-    if (
-      wp.x >= ann.origin.x && wp.x <= ann.origin.x + widthUm &&
-      wp.y >= ann.origin.y && wp.y <= ann.origin.y + heightUm
-    ) {
+    const { bbox } = layoutAnnotation(ann);
+    if (wp.x >= bbox.minX && wp.x <= bbox.maxX && wp.y >= bbox.minY && wp.y <= bbox.maxY) {
       return { id: ann.id };
     }
   }
@@ -161,14 +148,7 @@ export function rubberBandSelect(
   const dimSels: Selection[] = dimensions
     .filter((dim) => {
       const { p1, p2 } = resolveDimension(dim, shapes);
-      let ds: Point, de: Point;
-      if (dim.kind === 'centerline' || dim.kind === 'arrow') {
-        ds = p1; de = p2;
-      } else if (dim.kind === 'linear-h') {
-        ds = { x: p1.x, y: dim.offset }; de = { x: p2.x, y: dim.offset };
-      } else {
-        ds = { x: dim.offset, y: p1.y }; de = { x: dim.offset, y: p2.y };
-      }
+      const [ds, de] = dimensionLineEnds(dim.kind, p1, p2, dim.offset);
       return p1.x >= wp1.x && p1.x <= wp2.x && p1.y >= wp1.y && p1.y <= wp2.y &&
              p2.x >= wp1.x && p2.x <= wp2.x && p2.y >= wp1.y && p2.y <= wp2.y &&
              ds.x >= wp1.x && ds.x <= wp2.x && ds.y >= wp1.y && ds.y <= wp2.y &&
@@ -176,16 +156,11 @@ export function rubberBandSelect(
     })
     .map((dim) => ({ type: 'dimension' as const, shapeId: dim.id, index: -1, holeIndex: -1 }));
 
-  const CHAR_ASPECT = 0.6;
-  const LINE_RATIO = 1.2;
   const annSels: Selection[] = annotations
     .filter((ann) => {
       if (!ann.text.trim()) return false;
-      const lines = ann.text.split('\n');
-      const maxChars = Math.max(...lines.map((l) => l.length), 1);
-      const ox2 = ann.origin.x + maxChars * ann.heightUm * CHAR_ASPECT;
-      const oy2 = ann.origin.y + lines.length * ann.heightUm * LINE_RATIO;
-      return ann.origin.x >= wp1.x && ox2 <= wp2.x && ann.origin.y >= wp1.y && oy2 <= wp2.y;
+      const { bbox } = layoutAnnotation(ann);
+      return bbox.minX >= wp1.x && bbox.maxX <= wp2.x && bbox.minY >= wp1.y && bbox.maxY <= wp2.y;
     })
     .map((ann) => ({ type: 'annotation' as const, shapeId: ann.id, index: -1, holeIndex: -1 }));
 

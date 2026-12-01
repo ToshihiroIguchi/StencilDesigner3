@@ -6,17 +6,9 @@ import { UnitConverter } from '../core/format';
 import { resolveDimension } from '../core/dimension-resolve';
 import { polygonBbox } from '../core/geometry';
 import { referenceBbox, type Bbox } from '../core/reference';
-
-function linetypeToDash(lt: string): number[] {
-  switch (lt) {
-    case 'DASHED':  return [8, 4];
-    case 'HIDDEN':  return [4, 4];
-    case 'CENTER':  return [12, 4, 4, 4];
-    case 'PHANTOM': return [12, 4, 4, 4, 4, 4];
-    case 'DASHDOT': return [10, 4, 2, 4];
-    default: return [];
-  }
-}
+import { ARROW_HALF_ANGLE, layoutDimension, type DimLabel, type DimStyle } from '../core/dimension-layout';
+import { layoutAnnotation } from '../core/annotation-layout';
+import { CENTERLINE_PATTERN, LINETYPE_PATTERN, dashPattern, displayColor, isLayerShown } from '../core/plot-style';
 
 function hexToRgba(hex: string, alpha: number): string {
   const r = parseInt(hex.slice(1, 3), 16);
@@ -52,20 +44,11 @@ const COLORS = {
 const RULER_SIZE = 24; // pixels
 const CULL_MARGIN_PX = 10; // covers stroke widths and vertex handles
 const REFERENCE_ALPHA = 0.55;
-const NEAR_WHITE_CHANNEL = 0xd0;
-const COLOR_ON_LIGHT = '#202030';
 
-/**
- * Colour as shown on the current theme. Like CAD colour 7, near-white turns dark
- * on a light background.
- */
-export function displayColor(color: string, isDark: boolean): string {
-  if (isDark) return color;
-  const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(color);
-  if (!m) return color;
-  const nearWhite = m.slice(1).every((c) => parseInt(c, 16) >= NEAR_WHITE_CHANNEL);
-  return nearWhite ? COLOR_ON_LIGHT : color;
-}
+/** Dimension decoration sizes in screen pixels. */
+const DIM_STYLE_PX: DimStyle = {
+  arrowLen: 8, arrowHalfAngle: ARROW_HALF_ANGLE, extGap: 6, extOver: 4, textGap: 6, textHeight: 12,
+};
 
 export interface DraftShape {
   type: 'rect' | 'circle' | 'fillet-preview' | 'polygon' | 'line';
@@ -180,7 +163,7 @@ export class CanvasRenderer {
     );
     for (const shape of state.shapes) {
       const layer = layerMap.get(shape.layer);
-      if (layer && !layer.visible) continue;
+      if (!isLayerShown(layerMap, shape.layer)) continue;
       if (!this.isOnScreen(polygonBbox(shape), vt)) continue;
       this.drawPolygon(shape, selIds.has(shape.id), vt, showAllVertices, filletStatuses, drcErrorIds.has(shape.id), layer);
     }
@@ -497,7 +480,7 @@ export class CanvasRenderer {
   ): void {
     const byLayer = new Map<string, ReferenceLine[]>();
     for (const line of lines) {
-      if (layerMap.get(line.layer)?.visible === false) continue;
+      if (!isLayerShown(layerMap, line.layer)) continue;
       if (!this.isOnScreen(referenceBbox(line), vt)) continue;
       const group = byLayer.get(line.layer);
       if (group) group.push(line);
@@ -550,7 +533,7 @@ export class CanvasRenderer {
     ctx.globalAlpha = layer?.locked ? 0.5 : 1.0;
 
     // Apply linetype dash pattern
-    ctx.setLineDash(layer ? linetypeToDash(layer.linetype) : []);
+    ctx.setLineDash(dashPattern(layer && LINETYPE_PATTERN[layer.linetype]));
 
     // Fill with even-odd rule for holes
     ctx.fillStyle = fillColor;
@@ -893,52 +876,6 @@ export class CanvasRenderer {
 
   // ─── Dimension rendering ───────────────────────────────────────────────────
 
-  private static readonly DIM_ARROW = 8;
-  private static readonly DIM_ANGLE = Math.PI / 6;
-  private static readonly DIM_EXT_GAP = 6;
-  private static readonly DIM_EXT_OVER = 4;
-  private static readonly DIM_TEXT_GAP = 6;
-
-  private findVerticalEdgeBounds(x: number, y: number, shapes: Polygon[]): { yMin: number; yMax: number } | null {
-    for (const shape of shapes) {
-      const rings = [shape.outer, ...shape.holes];
-      for (const ring of rings) {
-        for (let i = 0; i < ring.length; i++) {
-          const pA = ring[i];
-          const pB = ring[(i + 1) % ring.length];
-          if (pA.x === x && pB.x === x) {
-            const yMin = Math.min(pA.y, pB.y);
-            const yMax = Math.max(pA.y, pB.y);
-            if (y >= yMin - 1 && y <= yMax + 1) {
-              return { yMin, yMax };
-            }
-          }
-        }
-      }
-    }
-    return null;
-  }
-
-  private findHorizontalEdgeBounds(x: number, y: number, shapes: Polygon[]): { xMin: number; xMax: number } | null {
-    for (const shape of shapes) {
-      const rings = [shape.outer, ...shape.holes];
-      for (const ring of rings) {
-        for (let i = 0; i < ring.length; i++) {
-          const pA = ring[i];
-          const pB = ring[(i + 1) % ring.length];
-          if (pA.y === y && pB.y === y) {
-            const xMin = Math.min(pA.x, pB.x);
-            const xMax = Math.max(pA.x, pB.x);
-            if (x >= xMin - 1 && x <= xMax + 1) {
-              return { xMin, xMax };
-            }
-          }
-        }
-      }
-    }
-    return null;
-  }
-
   private drawDimensions(
     dimensions: Dimension[],
     shapes: Polygon[],
@@ -948,8 +885,8 @@ export class CanvasRenderer {
     vt: ViewTransform,
   ): void {
     for (const dim of dimensions) {
+      if (!isLayerShown(layerMap, dim.layer)) continue;
       const layer = layerMap.get(dim.layer);
-      if (layer && !layer.visible) continue;
       const selected = selectedIds.has(dim.id);
       const { p1, p2, frozen } = resolveDimension(dim, shapes);
       const baseColor = selected ? COLORS.shapeSelected : displayColor(layer?.color ?? '#888888', this.isDark);
@@ -970,166 +907,48 @@ export class CanvasRenderer {
     shapes: Polygon[] = [],
   ): void {
     const ctx = this.ctx;
-    const { DIM_ARROW, DIM_ANGLE, DIM_EXT_GAP, DIM_EXT_OVER, DIM_TEXT_GAP } = CanvasRenderer;
+    const toWorld = (px: number) => px / vt.zoom;
+    const layout = layoutDimension(kind, p1, p2, offset, shapes, unit, {
+      arrowLen: toWorld(DIM_STYLE_PX.arrowLen),
+      arrowHalfAngle: DIM_STYLE_PX.arrowHalfAngle,
+      extGap: toWorld(DIM_STYLE_PX.extGap),
+      extOver: toWorld(DIM_STYLE_PX.extOver),
+      textGap: toWorld(DIM_STYLE_PX.textGap),
+      textHeight: toWorld(DIM_STYLE_PX.textHeight),
+    });
 
     ctx.save();
     ctx.strokeStyle = color;
     ctx.fillStyle = color;
     ctx.lineWidth = frozen ? 0.6 : 0.8;
-    ctx.setLineDash([]);
-
-    if (kind === 'centerline') {
-      const c1 = worldToCanvas(p1.x, p1.y, vt);
-      const c2 = worldToCanvas(p2.x, p2.y, vt);
-      ctx.setLineDash([12, 3, 2, 3]);
-      ctx.beginPath();
-      ctx.moveTo(c1.x, c1.y);
-      ctx.lineTo(c2.x, c2.y);
-      ctx.stroke();
-      ctx.restore();
-      return;
+    ctx.setLineDash(layout.dashed ? dashPattern(CENTERLINE_PATTERN) : []);
+    ctx.beginPath();
+    for (const [a, b] of layout.segments) {
+      const ca = worldToCanvas(a.x, a.y, vt);
+      const cb = worldToCanvas(b.x, b.y, vt);
+      ctx.moveTo(ca.x, ca.y);
+      ctx.lineTo(cb.x, cb.y);
     }
-
-    if (kind === 'arrow') {
-      const c1 = worldToCanvas(p1.x, p1.y, vt);
-      const c2 = worldToCanvas(p2.x, p2.y, vt);
-      ctx.beginPath();
-      ctx.moveTo(c1.x, c1.y);
-      ctx.lineTo(c2.x, c2.y);
-      ctx.stroke();
-      
-      const angle = Math.atan2(c2.y - c1.y, c2.x - c1.x);
-      // Arrow points towards p2, so the arrowhead is at p2 pointing towards p1 (angle + PI)
-      this.drawArrowhead(c2.x, c2.y, angle + Math.PI, DIM_ARROW, DIM_ANGLE);
-      ctx.restore();
-      return;
-    }
-
-    if (kind === 'linear-h') {
-      // Find vertical edge boundaries to avoid drawing extension lines inside shape outlines
-      let y1 = p1.y;
-      let y2 = p2.y;
-
-      const bounds1 = this.findVerticalEdgeBounds(p1.x, p1.y, shapes);
-      if (bounds1) {
-        if (offset > bounds1.yMax) y1 = bounds1.yMax;
-        else if (offset < bounds1.yMin) y1 = bounds1.yMin;
-      }
-      const bounds2 = this.findVerticalEdgeBounds(p2.x, p2.y, shapes);
-      if (bounds2) {
-        if (offset > bounds2.yMax) y2 = bounds2.yMax;
-        else if (offset < bounds2.yMin) y2 = bounds2.yMin;
-      }
-
-      const c1 = worldToCanvas(p1.x, y1, vt);
-      const c2 = worldToCanvas(p2.x, y2, vt);
-      const cdy = worldToCanvas(0, offset, vt).y;
-
-      const d1 = Math.sign(cdy - c1.y) || 1;
-      const d2 = Math.sign(cdy - c2.y) || 1;
-      ctx.beginPath();
-      ctx.moveTo(c1.x, c1.y + DIM_EXT_GAP * d1);
-      ctx.lineTo(c1.x, cdy + DIM_EXT_OVER * d1);
-      ctx.moveTo(c2.x, c2.y + DIM_EXT_GAP * d2);
-      ctx.lineTo(c2.x, cdy + DIM_EXT_OVER * d2);
-      ctx.stroke();
-
-      ctx.beginPath();
-      ctx.moveTo(c1.x, cdy);
-      ctx.lineTo(c2.x, cdy);
-      ctx.stroke();
-
-      const dirX = Math.sign(c2.x - c1.x);
-      this.drawArrowhead(c1.x, cdy, dirX > 0 ? 0 : Math.PI, DIM_ARROW, DIM_ANGLE);
-      this.drawArrowhead(c2.x, cdy, dirX > 0 ? Math.PI : 0, DIM_ARROW, DIM_ANGLE);
-
-      const label = UnitConverter.formatOutput(Math.abs(p2.x - p1.x), unit, true);
-      const textDir = -(d1 || 1);
-      this.drawDimLabel(label, (c1.x + c2.x) / 2, cdy + DIM_TEXT_GAP * textDir, color);
-    } else {
-      // linear-v
-      let x1 = p1.x;
-      let x2 = p2.x;
-
-      const bounds1 = this.findHorizontalEdgeBounds(p1.x, p1.y, shapes);
-      if (bounds1) {
-        if (offset > bounds1.xMax) x1 = bounds1.xMax;
-        else if (offset < bounds1.xMin) x1 = bounds1.xMin;
-      }
-      const bounds2 = this.findHorizontalEdgeBounds(p2.x, p2.y, shapes);
-      if (bounds2) {
-        if (offset > bounds2.xMax) x2 = bounds2.xMax;
-        else if (offset < bounds2.xMin) x2 = bounds2.xMin;
-      }
-
-      const c1 = worldToCanvas(x1, p1.y, vt);
-      const c2 = worldToCanvas(x2, p2.y, vt);
-      const cdx = worldToCanvas(offset, 0, vt).x;
-
-      const d1 = Math.sign(cdx - c1.x) || 1;
-      const d2 = Math.sign(cdx - c2.x) || 1;
-      ctx.beginPath();
-      ctx.moveTo(c1.x + DIM_EXT_GAP * d1, c1.y);
-      ctx.lineTo(cdx + DIM_EXT_OVER * d1, c1.y);
-      ctx.moveTo(c2.x + DIM_EXT_GAP * d2, c2.y);
-      ctx.lineTo(cdx + DIM_EXT_OVER * d2, c2.y);
-      ctx.stroke();
-
-      ctx.beginPath();
-      ctx.moveTo(cdx, c1.y);
-      ctx.lineTo(cdx, c2.y);
-      ctx.stroke();
-
-      const dirY = Math.sign(c2.y - c1.y);
-      this.drawArrowhead(cdx, c1.y, dirY > 0 ? Math.PI / 2 : -Math.PI / 2, DIM_ARROW, DIM_ANGLE);
-      this.drawArrowhead(cdx, c2.y, dirY > 0 ? -Math.PI / 2 : Math.PI / 2, DIM_ARROW, DIM_ANGLE);
-
-      const label = UnitConverter.formatOutput(Math.abs(p2.y - p1.y), unit, true);
-      const textDir = -(d1 || 1);
-      ctx.save();
-      ctx.translate(cdx + DIM_TEXT_GAP * textDir * 3 + (textDir < 0 ? -2 : 2), (c1.y + c2.y) / 2);
-      ctx.rotate(-Math.PI / 2);
-      ctx.font = '12px monospace';
-
-      const tw = ctx.measureText(label).width;
-      const padX = 3, padY = 2;
-      const bg = this.isDark ? 'rgba(30,30,46,0.85)' : 'rgba(245,245,240,0.85)';
-      ctx.fillStyle = bg;
-      ctx.fillRect(-tw / 2 - padX, -7 - padY, tw + padX * 2, 14 + padY * 2);
-
-      ctx.fillStyle = color;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(label, 0, 0);
-      ctx.restore();
-    }
-
+    ctx.stroke();
+    if (layout.label) this.drawDimLabel(layout.label, color, vt);
     ctx.restore();
   }
 
-  private drawArrowhead(x: number, y: number, angle: number, size: number, half: number): void {
+  private drawDimLabel(label: DimLabel, color: string, vt: ViewTransform): void {
     const ctx = this.ctx;
-    ctx.beginPath();
-    ctx.moveTo(x, y);
-    ctx.lineTo(x + size * Math.cos(angle + half), y + size * Math.sin(angle + half));
-    ctx.moveTo(x, y);
-    ctx.lineTo(x + size * Math.cos(angle - half), y + size * Math.sin(angle - half));
-    ctx.stroke();
-  }
-
-  private drawDimLabel(text: string, cx: number, cy: number, color: string): void {
-    const ctx = this.ctx;
+    const center = worldToCanvas(label.center.x, label.center.y, vt);
     ctx.save();
-    ctx.font = '12px monospace';
-    const tw = ctx.measureText(text).width;
+    ctx.translate(center.x, center.y);
+    ctx.rotate((-label.rotation * Math.PI) / 180);
+    ctx.font = `${DIM_STYLE_PX.textHeight}px monospace`;
+    const tw = ctx.measureText(label.text).width;
     const padX = 3, padY = 2;
-    const bg = this.isDark ? 'rgba(30,30,46,0.85)' : 'rgba(245,245,240,0.85)';
-    ctx.fillStyle = bg;
-    ctx.fillRect(cx - tw / 2 - padX, cy - 7 - padY, tw + padX * 2, 14 + padY * 2);
+    ctx.fillStyle = this.isDark ? 'rgba(30,30,46,0.85)' : 'rgba(245,245,240,0.85)';
+    ctx.fillRect(-tw / 2 - padX, -7 - padY, tw + padX * 2, 14 + padY * 2);
     ctx.fillStyle = color;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(text, cx, cy);
+    ctx.fillText(label.text, 0, 0);
     ctx.restore();
   }
 
@@ -1183,15 +1002,13 @@ export class CanvasRenderer {
     const ctx = this.ctx;
     for (const ann of annotations) {
       if (!ann.text.trim()) continue;
+      if (!isLayerShown(layerMap, ann.layer)) continue;
       const layer = layerMap.get(ann.layer);
-      if (layer && !layer.visible) continue;
 
       const isSelected = selectedIds.has(ann.id);
       const color = isSelected ? COLORS.shapeSelected : displayColor(layer?.color ?? '#aabbdd', this.isDark);
       const cp = worldToCanvas(ann.origin.x, ann.origin.y, vt);
-      const sizePx = Math.max(6, ann.heightUm * vt.zoom);
-      const lineHeightPx = sizePx * 1.2;
-      const lines = ann.text.split('\n');
+      const sizePx = Math.max(6, ann.heightUm * vt.zoom); // stays legible when zoomed out
 
       ctx.save();
       ctx.globalAlpha = layer?.locked ? 0.5 : 1.0;
@@ -1201,13 +1018,18 @@ export class CanvasRenderer {
       ctx.textAlign = 'left';
       ctx.setLineDash([]);
 
-      for (let i = 0; i < lines.length; i++) {
-        ctx.fillText(lines[i], cp.x, cp.y + i * lineHeightPx);
+      const { lines, bbox } = layoutAnnotation(
+        { ...ann, heightUm: sizePx / vt.zoom },
+        (line) => ctx.measureText(line).width / sizePx,
+      );
+      for (const line of lines) {
+        const p = worldToCanvas(line.x, line.y, vt);
+        ctx.fillText(line.text, p.x, p.y);
       }
 
       if (isSelected) {
-        const maxWidth = Math.max(...lines.map((l) => ctx.measureText(l).width), 20);
-        const totalHeight = lines.length * lineHeightPx;
+        const maxWidth = Math.max((bbox.maxX - bbox.minX) * vt.zoom, 20);
+        const totalHeight = (bbox.maxY - bbox.minY) * vt.zoom;
         ctx.strokeStyle = color;
         ctx.lineWidth = 0.8;
         ctx.setLineDash([3, 3]);

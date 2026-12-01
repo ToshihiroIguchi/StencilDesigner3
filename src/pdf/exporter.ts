@@ -1,7 +1,9 @@
 import { jsPDF } from 'jspdf';
-import type { AppState, Polygon, Dimension, Layer, Point, Ring, LineType, Annotation } from '../types';
+import type { AppState, Polygon, Dimension, Layer, Ring, Annotation } from '../types';
 import { resolveDimension } from '../core/dimension-resolve';
-import { UnitConverter } from '../core/format';
+import { ARROW_HALF_ANGLE, dimensionLineEnds, layoutDimension, type DimLabel, type DimStyle } from '../core/dimension-layout';
+import { layoutAnnotation } from '../core/annotation-layout';
+import { CENTERLINE_PATTERN, LINETYPE_PATTERN, dashPattern, isLayerShown } from '../core/plot-style';
 
 function containsJapanese(text: string): boolean {
   return /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff66-\uff9f\u00b5\u03bc]/.test(text);
@@ -100,16 +102,8 @@ const FOOTER_H = 14;
 
 function umToMm(v: number): number { return v / 1000; }
 
-function linetypeToDashMm(lt: LineType): number[] {
-  switch (lt) {
-    case 'DASHED':  return [2, 1];
-    case 'HIDDEN':  return [1, 1];
-    case 'CENTER':  return [4, 1, 1, 1];
-    case 'PHANTOM': return [4, 1, 1, 1, 1, 1];
-    case 'DASHDOT': return [3, 1, 0.5, 1];
-    default: return [];
-  }
-}
+/** Dash patterns are defined in screen pixels; this converts them to mm on paper. */
+const DASH_PX_TO_MM = 0.25;
 
 interface BBox { minX: number; minY: number; maxX: number; maxY: number; }
 
@@ -119,7 +113,7 @@ export function computeBBox(
   layers: Layer[],
   annotations?: Annotation[],
 ): BBox | null {
-  const visibleLayerNames = new Set(layers.filter(l => l.visible).map(l => l.name));
+  const layerMap = new Map(layers.map(l => [l.name, l]));
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
   let any = false;
 
@@ -132,33 +126,21 @@ export function computeBBox(
   };
 
   for (const s of shapes) {
-    if (!visibleLayerNames.has(s.layer)) continue;
+    if (!isLayerShown(layerMap, s.layer)) continue;
     for (const ring of [s.outer, ...s.holes]) {
       for (const p of ring) expand(p.x, p.y);
     }
   }
   for (const d of dimensions) {
-    if (!visibleLayerNames.has(d.layer)) continue;
+    if (!isLayerShown(layerMap, d.layer)) continue;
     const { p1, p2 } = resolveDimension(d, shapes);
-    expand(p1.x, p1.y);
-    expand(p2.x, p2.y);
-    // Include the actual dimension line position (d.offset is its world coordinate)
-    if (d.kind === 'linear-h') {
-      expand(p1.x, d.offset);  // dim line drawn at Y = d.offset
-      expand(p2.x, d.offset);
-    } else if (d.kind === 'linear-v') {
-      expand(d.offset, p1.y);  // dim line drawn at X = d.offset
-      expand(d.offset, p2.y);
-    }
+    for (const p of [p1, p2, ...dimensionLineEnds(d.kind, p1, p2, d.offset)]) expand(p.x, p.y);
   }
-  if (annotations) {
-    for (const a of annotations) {
-      if (!visibleLayerNames.has(a.layer)) continue;
-      expand(a.origin.x, a.origin.y);
-      const heightUm = a.heightUm || 5000;
-      // Expand bound box conservatively to accommodate multi-line annotations
-      expand(a.origin.x + heightUm * 2, a.origin.y + heightUm * 1.5 * a.text.split('\n').length);
-    }
+  for (const a of annotations ?? []) {
+    if (!a.text.trim() || !isLayerShown(layerMap, a.layer)) continue;
+    const { bbox } = layoutAnnotation(a);
+    expand(bbox.minX, bbox.minY);
+    expand(bbox.maxX, bbox.maxY);
   }
   if (!any) return null;
 
@@ -242,11 +224,11 @@ function drawRing(pdf: jsPDF, ring: Ring, f: FrameInfo): void {
 function drawShapes(f: FrameInfo, shapes: Polygon[], layers: Layer[]): void {
   const layerMap = new Map(layers.map(l => [l.name, l]));
   for (const s of shapes) {
+    if (!isLayerShown(layerMap, s.layer)) continue;
     const layer = layerMap.get(s.layer);
-    if (!layer || !layer.visible) continue;
-    f.pdf.setDrawColor(layer.color);
+    f.pdf.setDrawColor(layer?.color ?? '#000000');
     f.pdf.setLineWidth(0.15);
-    f.pdf.setLineDashPattern(linetypeToDashMm(layer.linetype), 0);
+    f.pdf.setLineDashPattern(dashPattern(layer && LINETYPE_PATTERN[layer.linetype], DASH_PX_TO_MM), 0);
     drawRing(f.pdf, s.outer, f);
     for (const h of s.holes) drawRing(f.pdf, h, f);
   }
@@ -256,185 +238,46 @@ function drawShapes(f: FrameInfo, shapes: Polygon[], layers: Layer[]): void {
 const DIM_FONT_MM = 3.175; // 12px @ 96 dpi = 3.175 mm, matches canvas renderer
 const DIM_FONT_PT = DIM_FONT_MM * (72 / 25.4); // Convert mm to points (approx 8.5 pt)
 const DIM_LABEL_PAD = 0.6;
-const DIM_ARROW = 1.0;
-const DIM_ANGLE = 20 * Math.PI / 180;
-const DIM_EXT_GAP = 0.8;
-const DIM_EXT_OVER = 0.8;
-const DIM_TEXT_GAP = 1.2;
+/** Distance from the middle of a line of text to its baseline, as a multiple of the font size. */
+const BASELINE_FROM_MIDDLE = 0.35;
+/** Dimension decoration sizes in mm on paper. */
+const DIM_STYLE_MM: DimStyle = {
+  arrowLen: 1.0, arrowHalfAngle: ARROW_HALF_ANGLE, extGap: 0.8, extOver: 0.8, textGap: 2.2, textHeight: DIM_FONT_MM,
+};
 
-function drawArrowhead(pdf: jsPDF, x: number, y: number, angle: number): void {
-  pdf.line(x, y, x + DIM_ARROW * Math.cos(angle + DIM_ANGLE), y + DIM_ARROW * Math.sin(angle + DIM_ANGLE));
-  pdf.line(x, y, x + DIM_ARROW * Math.cos(angle - DIM_ANGLE), y + DIM_ARROW * Math.sin(angle - DIM_ANGLE));
+/** The paper sizes expressed in world µm at the drawing scale. */
+function dimStyleForScale(scale: number): DimStyle {
+  const toWorld = (mm: number) => (mm * 1000) / scale;
+  return {
+    arrowLen: toWorld(DIM_STYLE_MM.arrowLen),
+    arrowHalfAngle: DIM_STYLE_MM.arrowHalfAngle,
+    extGap: toWorld(DIM_STYLE_MM.extGap),
+    extOver: toWorld(DIM_STYLE_MM.extOver),
+    textGap: toWorld(DIM_STYLE_MM.textGap),
+    textHeight: toWorld(DIM_STYLE_MM.textHeight),
+  };
 }
 
-function drawDimLabelPdf(
-  pdf: jsPDF,
-  label: string,
-  x: number,
-  y: number,
-  align: 'left' | 'right' | 'center',
-  color: string,
-  fontName: string,
-): void {
+function drawDimLabelPdf(f: FrameInfo, label: DimLabel, color: string, fontName: string): void {
+  const { pdf } = f;
+  const x = wx(label.center.x, f);
+  const y = wy(label.center.y, f);
   pdf.setFontSize(DIM_FONT_PT);
-  if (fontName !== 'helvetica') {
-    pdf.setFont(fontName, 'normal');
-  } else {
-    pdf.setFont('helvetica', 'normal');
-  }
-  const w = pdf.getTextWidth(label);
-  const h = DIM_FONT_MM * 0.9;
-  let bgX = x;
-  if (align === 'center') bgX = x - w / 2;
-  else if (align === 'right') bgX = x - w;
+  pdf.setFont(fontName, 'normal');
+  const textW = pdf.getTextWidth(label.text);
+  const w = textW + DIM_LABEL_PAD * 2;
+  const h = DIM_FONT_MM * 0.9 + DIM_LABEL_PAD * 2;
+  const vertical = label.rotation === 90;
+  const boxW = vertical ? h : w;
+  const boxH = vertical ? w : h;
   pdf.setFillColor('#ffffff');
-  pdf.rect(bgX - DIM_LABEL_PAD, y - h / 2 - DIM_LABEL_PAD,
-           w + DIM_LABEL_PAD * 2, h + DIM_LABEL_PAD * 2, 'F');
+  pdf.rect(x - boxW / 2, y - boxH / 2, boxW, boxH, 'F');
   pdf.setTextColor(color);
-  pdf.text(label, x, y, { align, baseline: 'middle' });
-}
-
-function findVerticalEdgeBounds(x: number, y: number, shapes: Polygon[]): { yMin: number; yMax: number } | null {
-  for (const shape of shapes) {
-    const rings = [shape.outer, ...shape.holes];
-    for (const ring of rings) {
-      for (let i = 0; i < ring.length; i++) {
-        const pA = ring[i];
-        const pB = ring[(i + 1) % ring.length];
-        if (pA.x === x && pB.x === x) {
-          const yMin = Math.min(pA.y, pB.y);
-          const yMax = Math.max(pA.y, pB.y);
-          if (y >= yMin - 1 && y <= yMax + 1) {
-            return { yMin, yMax };
-          }
-        }
-      }
-    }
-  }
-  return null;
-}
-
-function findHorizontalEdgeBounds(x: number, y: number, shapes: Polygon[]): { xMin: number; xMax: number } | null {
-  for (const shape of shapes) {
-    const rings = [shape.outer, ...shape.holes];
-    for (const ring of rings) {
-      for (let i = 0; i < ring.length; i++) {
-        const pA = ring[i];
-        const pB = ring[(i + 1) % ring.length];
-        if (pA.y === y && pB.y === y) {
-          const xMin = Math.min(pA.x, pB.x);
-          const xMax = Math.max(pA.x, pB.x);
-          if (x >= xMin - 1 && x <= xMax + 1) {
-            return { xMin, xMax };
-          }
-        }
-      }
-    }
-  }
-  return null;
-}
-
-function renderOneDimensionPdf(
-  f: FrameInfo,
-  kind: Dimension['kind'],
-  p1: Point,
-  p2: Point,
-  offset: number,
-  color: string,
-  unit: 'mm' | 'um',
-  frozen: boolean,
-  fontName: string,
-  shapes: Polygon[] = [],
-): void {
-  const pdf = f.pdf;
-  pdf.setDrawColor(color);
-  pdf.setLineWidth(frozen ? 0.08 : 0.1);
-  pdf.setLineDashPattern([], 0);
-
-  if (kind === 'centerline') {
-    const c1x = wx(p1.x, f), c1y = wy(p1.y, f);
-    const c2x = wx(p2.x, f), c2y = wy(p2.y, f);
-    pdf.setLineDashPattern([3, 1], 0);
-    pdf.line(c1x, c1y, c2x, c2y);
-    return;
-  }
-
-  if (kind === 'arrow') {
-    const c1x = wx(p1.x, f), c1y = wy(p1.y, f);
-    const c2x = wx(p2.x, f), c2y = wy(p2.y, f);
-    pdf.line(c1x, c1y, c2x, c2y);
-    const angle = Math.atan2(c2y - c1y, c2x - c1x) + Math.PI;
-    drawArrowhead(pdf, c2x, c2y, angle);
-    return;
-  }
-
-  if (kind === 'linear-h') {
-    // Find vertical edge boundaries to avoid drawing extension lines inside shape outlines
-    let y1 = p1.y;
-    let y2 = p2.y;
-
-    const bounds1 = findVerticalEdgeBounds(p1.x, p1.y, shapes);
-    if (bounds1) {
-      if (offset > bounds1.yMax) y1 = bounds1.yMax;
-      else if (offset < bounds1.yMin) y1 = bounds1.yMin;
-    }
-    const bounds2 = findVerticalEdgeBounds(p2.x, p2.y, shapes);
-    if (bounds2) {
-      if (offset > bounds2.yMax) y2 = bounds2.yMax;
-      else if (offset < bounds2.yMin) y2 = bounds2.yMin;
-    }
-
-    const c1x = wx(p1.x, f), c1y = wy(y1, f);
-    const c2x = wx(p2.x, f), c2y = wy(y2, f);
-    const cdy = wy(offset, f); // offset is world Y of the dimension line
-
-    const d1 = Math.sign(cdy - c1y) || 1;
-    const d2 = Math.sign(cdy - c2y) || 1;
-    pdf.line(c1x, c1y + DIM_EXT_GAP * d1, c1x, cdy + DIM_EXT_OVER * d1);
-    pdf.line(c2x, c2y + DIM_EXT_GAP * d2, c2x, cdy + DIM_EXT_OVER * d2);
-    pdf.line(c1x, cdy, c2x, cdy);
-
-    const dirX = Math.sign(c2x - c1x);
-    drawArrowhead(pdf, c1x, cdy, dirX > 0 ? 0 : Math.PI);
-    drawArrowhead(pdf, c2x, cdy, dirX > 0 ? Math.PI : 0);
-
-    const label = UnitConverter.formatOutput(Math.abs(p2.x - p1.x), unit, true);
-    const textDir = -(d1 || 1);
-    drawDimLabelPdf(pdf, label, (c1x + c2x) / 2, cdy + DIM_TEXT_GAP * textDir, 'center', color, fontName);
+  if (vertical) {
+    // jsPDF applies `align` and `baseline` before rotating, so rotated text is positioned by hand.
+    pdf.text(label.text, x + DIM_FONT_MM * BASELINE_FROM_MIDDLE, y + textW / 2, { angle: 90 });
   } else {
-    // linear-v
-    let x1 = p1.x;
-    let x2 = p2.x;
-
-    const bounds1 = findHorizontalEdgeBounds(p1.x, p1.y, shapes);
-    if (bounds1) {
-      if (offset > bounds1.xMax) x1 = bounds1.xMax;
-      else if (offset < bounds1.xMin) x1 = bounds1.xMin;
-    }
-    const bounds2 = findHorizontalEdgeBounds(p2.x, p2.y, shapes);
-    if (bounds2) {
-      if (offset > bounds2.xMax) x2 = bounds2.xMax;
-      else if (offset < bounds2.xMin) x2 = bounds2.xMin;
-    }
-
-    const c1x = wx(x1, f), c1y = wy(p1.y, f);
-    const c2x = wx(x2, f), c2y = wy(p2.y, f);
-    const cdx = wx(offset, f); // offset is world X of the dimension line
-
-    const d1 = Math.sign(cdx - c1x) || 1;
-    const d2 = Math.sign(cdx - c2x) || 1;
-    pdf.line(c1x + DIM_EXT_GAP * d1, c1y, cdx + DIM_EXT_OVER * d1, c1y);
-    pdf.line(c2x + DIM_EXT_GAP * d2, c2y, cdx + DIM_EXT_OVER * d2, c2y);
-    pdf.line(cdx, c1y, cdx, c2y);
-
-    const dirY = Math.sign(c2y - c1y);
-    drawArrowhead(pdf, cdx, c1y, dirY > 0 ? Math.PI / 2 : -Math.PI / 2);
-    drawArrowhead(pdf, cdx, c2y, dirY > 0 ? -Math.PI / 2 : Math.PI / 2);
-
-    const label = UnitConverter.formatOutput(Math.abs(p2.y - p1.y), unit, true);
-    const textDir = -(d1 || 1);
-    const tx = cdx + DIM_TEXT_GAP * textDir;
-    drawDimLabelPdf(pdf, label, tx, (c1y + c2y) / 2, textDir > 0 ? 'left' : 'right', color, fontName);
+    pdf.text(label.text, x, y, { align: 'center', baseline: 'middle' });
   }
 }
 
@@ -447,12 +290,22 @@ function drawDimensions(
   fontName: string,
 ): void {
   const layerMap = new Map(layers.map(l => [l.name, l]));
+  const style = dimStyleForScale(f.scale);
   for (const d of dimensions) {
-    const layer = layerMap.get(d.layer);
-    if (!layer || !layer.visible) continue;
+    if (!isLayerShown(layerMap, d.layer)) continue;
     const { p1, p2, frozen } = resolveDimension(d, shapes);
-    renderOneDimensionPdf(f, d.kind, p1, p2, d.offset, frozen ? '#888888' : layer.color, unit, frozen, fontName, shapes);
+    const color = frozen ? '#888888' : (layerMap.get(d.layer)?.color ?? '#888888');
+    const layout = layoutDimension(d.kind, p1, p2, d.offset, shapes, unit, style);
+
+    f.pdf.setDrawColor(color);
+    f.pdf.setLineWidth(frozen ? 0.08 : 0.1);
+    f.pdf.setLineDashPattern(layout.dashed ? dashPattern(CENTERLINE_PATTERN, DASH_PX_TO_MM) : [], 0);
+    for (const [a, b] of layout.segments) {
+      f.pdf.line(wx(a.x, f), wy(a.y, f), wx(b.x, f), wy(b.y, f));
+    }
+    if (layout.label) drawDimLabelPdf(f, layout.label, color, fontName);
   }
+  f.pdf.setLineDashPattern([], 0);
 }
 
 function drawTitleBar(f: FrameInfo, docName: string, fontName: string, appName: string): void {
@@ -537,28 +390,17 @@ function drawFooter(f: FrameInfo, layers: Layer[], unit: 'mm' | 'um', fontName: 
 function drawAnnotations(f: FrameInfo, annotations: Annotation[], layers: Layer[], fontName: string): void {
   const layerMap = new Map(layers.map(l => [l.name, l]));
   for (const ann of annotations) {
-    if (!ann.text.trim()) continue;
-    const layer = layerMap.get(ann.layer);
-    if (layer && !layer.visible) continue;
+    if (!ann.text.trim() || !isLayerShown(layerMap, ann.layer)) continue;
 
-    const color = layer?.color ?? '#aabbdd';
-    const px = wx(ann.origin.x, f);
-    const py = wy(ann.origin.y, f);
-    const sizeMm = umToMm(ann.heightUm) * f.scale;
-    const sizePt = sizeMm * (72 / 25.4);
-    const lineHeightMm = sizeMm * 1.2;
-    const lines = ann.text.split('\n');
+    const color = layerMap.get(ann.layer)?.color ?? '#aabbdd';
+    const sizePt = umToMm(ann.heightUm) * f.scale * (72 / 25.4);
 
     f.pdf.setFontSize(sizePt);
     f.pdf.setTextColor(color);
-    if (fontName !== 'helvetica') {
-      f.pdf.setFont(fontName, 'normal');
-    } else {
-      f.pdf.setFont('helvetica', 'normal');
-    }
+    f.pdf.setFont(fontName, 'normal');
 
-    for (let i = 0; i < lines.length; i++) {
-      f.pdf.text(lines[i], px, py + i * lineHeightMm, { align: 'left', baseline: 'top' });
+    for (const line of layoutAnnotation(ann).lines) {
+      f.pdf.text(line.text, wx(line.x, f), wy(line.y, f), { align: 'left', baseline: 'top' });
     }
   }
 }

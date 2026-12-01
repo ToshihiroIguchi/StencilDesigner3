@@ -14,7 +14,7 @@ import { findSnap, findSelectionSnap } from '../../src/core/snap';
 import { dist, midpoint } from '../../src/core/geometry';
 import { buildImportResult, normalizeKeepingOutlines } from '../../src/dxf/importer';
 import { convertDwgDatabase } from '../../src/dwg/importer';
-import { displayColor } from '../../src/canvas/renderer';
+import { displayColor } from '../../src/core/plot-style';
 import { loadDoc } from '../../src/state/docStore';
 import { createDefaultState, type Point, type ReferenceLine } from '../../src/types';
 import { vertex } from '../../src/core/vertex';
