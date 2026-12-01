@@ -58,6 +58,7 @@ src/
     anchor-from-snap.ts — Snap to dimension anchor resolution
     dimension-resolve.ts — Dynamic dimension anchor tracking
     dimension-layout.ts — Dimension drawing layout shared by canvas, PDF and DXF
+    dimension-labels.ts — Dimension label overlap avoidance
     annotation-layout.ts — Text note line positions and bounds
     plot-style.ts     — Layer colours, visibility and dash patterns shared by canvas and PDF
     centerline-geometry.ts — Parallel edge centerline computation

@@ -39,7 +39,10 @@ describe('layoutDimension', () => {
 
   it('places the horizontal label between the line and the measured points', () => {
     const layout = layoutDimension('linear-h', { x: 0, y: 0 }, { x: 10000, y: 0 }, -3000, [], 'mm', style);
-    expect(layout.label).toEqual({ text: '10.000 mm', center: { x: 5000, y: -2800 }, rotation: 0 });
+    expect(layout.label).toEqual({
+      text: '10.000 mm', center: { x: 5000, y: -2800 }, rotation: 0,
+      line: [{ x: 0, y: -3000 }, { x: 10000, y: -3000 }],
+    });
   });
 
   it('rotates the vertical label and clears the dimension line by half its height', () => {

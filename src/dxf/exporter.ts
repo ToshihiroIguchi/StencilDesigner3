@@ -1,7 +1,8 @@
 import { DIMENSIONS_LAYER, type Polygon, type Ring, type Layer, type Annotation, type Dimension, type Point } from '../types';
 import { resolveDimension } from '../core/dimension-resolve';
 import { ARROW_HALF_ANGLE, layoutDimension, type DimStyle } from '../core/dimension-layout';
-import { LINE_RATIO } from '../core/annotation-layout';
+import { arrangeDimLabels } from '../core/dimension-labels';
+import { CHAR_ASPECT, LINE_RATIO } from '../core/annotation-layout';
 import { DxfDocument } from './document';
 
 function umToMm(v: number): number { return v / 1000; }
@@ -104,18 +105,24 @@ export function exportDxf(
   }
   if (options.includeDimensions !== false) {
     const unit = options.displayUnit ?? 'mm';
-    for (const dim of dimensions) {
-      const layer = layerMap.get(dim.layer);
-      if (layer && !layer.visible) continue;
-      const { p1, p2 } = resolveDimension(dim, polygons);
-
-      const layout = layoutDimension(dim.kind, p1, p2, dim.offset, polygons, unit, DIM_STYLE);
+    const items = dimensions
+      .filter((dim) => layerMap.get(dim.layer)?.visible !== false)
+      .map((dim) => {
+        const { p1, p2 } = resolveDimension(dim, polygons);
+        return { layer: dim.layer, layout: layoutDimension(dim.kind, p1, p2, dim.offset, polygons, unit, DIM_STYLE) };
+      });
+    arrangeDimLabels(items.map((i) => i.layout), {
+      width: (text) => text.length * CHAR_ASPECT * DIM_STYLE.textHeight,
+      height: DIM_STYLE.textHeight,
+      gap: DIM_STYLE.extOver,
+    });
+    for (const { layer, layout } of items) {
       for (const [a, b] of layout.segments) {
-        writeLine(doc, roundPoint(a), roundPoint(b), dim.layer);
+        writeLine(doc, roundPoint(a), roundPoint(b), layer);
       }
       if (layout.label) {
         const { center, text, rotation } = layout.label;
-        writeMtext(doc, dim.layer, roundPoint(center), DIM_STYLE.textHeight, 5 /* middle center */,
+        writeMtext(doc, layer, roundPoint(center), DIM_STYLE.textHeight, 5 /* middle center */,
           escapeMtext(text), rotation === 90);
       }
     }

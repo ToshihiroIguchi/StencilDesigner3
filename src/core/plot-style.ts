@@ -3,8 +3,8 @@ import type { Layer, LineType } from '../types';
 
 const NEAR_WHITE_CHANNEL = 0xd0;
 const COLOR_ON_LIGHT = '#202030';
-/** Minimum contrast of a line or label against white paper (WCAG non-text contrast). */
-const MIN_PAPER_CONTRAST = 3;
+/** Minimum contrast of a line or label against white paper (WCAG text contrast). */
+const MIN_PAPER_CONTRAST = 4.5;
 const DARKEN_STEP = 0.95;
 /** Share of white in the fill of an aperture on paper. */
 const FILL_WHITE_SHARE = 0.85;

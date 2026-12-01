@@ -4,7 +4,7 @@ import { defaultLayers } from '../../src/types';
 
 describe('paperColor', () => {
   it.each(['#ffffff', '#aabbdd', '#ffff00', '#00ff00'])('makes %s readable on white paper', (color) => {
-    expect(contrastOnWhite(paperColor(color))).toBeGreaterThanOrEqual(3);
+    expect(contrastOnWhite(paperColor(color))).toBeGreaterThanOrEqual(4.5);
   });
 
   it('keeps colours that are already readable', () => {
