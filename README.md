@@ -374,7 +374,7 @@ Supported entities: `LINE`, `LWPOLYLINE`, `POLYLINE`, `ARC`, `CIRCLE`, `ELLIPSE`
 Choose **Import DWG…** from the File menu (or drop a `.dwg` file). DWG files are decoded by the bundled GNU LibreDWG (WebAssembly) in a Web Worker, so the UI stays responsive on large drawings. Supported entities: `LINE`, `LWPOLYLINE`, `POLYLINE` (2D / 3D), `ARC`, `CIRCLE`, `ELLIPSE`, `SPLINE`, and `INSERT` / `MINSERT` block references (recursively expanded). `TEXT`, `MTEXT` and block attributes become text notes. `HATCH` boundaries, `SOLID`, `TRACE`, `LEADER` and `DIMENSION` drawings are imported as reference lines only, never as shapes (dimension values as text notes). Unsupported entity types, missing blocks and over-nested blocks are skipped and reported. All geometry is converted to integer-µm polygons through the same pipeline as DXF.
 
 #### Export DXF
-Choose **Export DXF** from the File menu to download shapes as `LWPOLYLINE` entities and notes as `MTEXT` entities on their corresponding layers. (DWG export is not supported.)
+Choose **Export DXF** from the File menu to download shapes as `LWPOLYLINE` entities and notes as `MTEXT` entities on their corresponding layers. The file uses the AutoCAD 2007 format (`AC1021`, UTF-8). (DWG export is not supported.)
 
 #### Export as PDF
 Choose **Export as PDF** (colour) or **Export as PDF (Monochrome)** from the File menu to generate a vector A4 drawing for review. It is not a 1:1 artwork output.
