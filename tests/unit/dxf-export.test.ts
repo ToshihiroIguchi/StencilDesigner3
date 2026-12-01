@@ -115,10 +115,10 @@ describe('exportDxf — annotations (MTEXT)', () => {
     expect(dxf).toContain('a\\\\b\\{c\\}');
   });
 
-  it('encodes non-ASCII (Japanese) as \\U+XXXX', () => {
+  it('writes non-ASCII (Japanese) text as UTF-8', () => {
     const ann = makeAnn('\u30C6\u30B9\u30C8'); // Katakana: U+30C6 U+30B9 U+30C8
     const dxf = exportDxf([], layersWithDim, [ann]);
-    expect(dxf).toContain('\\U+30C6\\U+30B9\\U+30C8');
+    expect(dxf).toContain('1\n\u30C6\u30B9\u30C8');
   });
 
   it('skips annotation on invisible layer', () => {
@@ -227,7 +227,38 @@ describe('exportDxf — shared dimension layout', () => {
   it('leaves a gap at the extension lines and rotates the vertical label', () => {
     const dxf = exportDxf([rectToPolygon(0, 0, 4000, 5000, '0')], layers, [], [dim]);
     // The first extension line starts 0.8 mm to the right of the measured edge (x = 4 mm).
-    expect(dxf).toContain('0\nLINE\n8\nDIMENSIONS\n10\n4.800000');
+    expect(dxf).toContain('8\nDIMENSIONS\n100\nAcDbLine\n10\n4.800000');
     expect(dxf).toContain('11\n0.0\n21\n1.0\n31\n0.0');
+  });
+});
+
+describe('exportDxf \u2014 file structure', () => {
+  const dxf = exportDxf([rectToPolygon(0, 0, 4000, 5000, '0')], layers, [
+    { id: 'a', text: 'note', origin: { x: 0, y: 0 }, heightUm: 1000, layer: '0' },
+  ]);
+  const tokens = dxf.split('\n');
+  const pairs: [number, string][] = [];
+  for (let i = 0; i + 1 < tokens.length; i += 2) pairs.push([Number(tokens[i]), tokens[i + 1]]);
+
+  it('declares AC1021 with all required sections', () => {
+    expect(dxf).toContain('$ACADVER\n1\nAC1021');
+    const sections = pairs.filter(([c, v], i) => c === 2 && pairs[i - 1]?.[1] === 'SECTION').map(([, v]) => v);
+    expect(sections).toEqual(['HEADER', 'CLASSES', 'TABLES', 'BLOCKS', 'ENTITIES', 'OBJECTS']);
+  });
+
+  it('gives unique handles below the handle seed and resolves every reference', () => {
+    const seed = parseInt(pairs[pairs.findIndex(([, v]) => v === '$HANDSEED') + 1][1], 16);
+    const handles = pairs
+      .filter(([c, v], i) => (c === 5 || c === 105) && pairs[i - 1]?.[1] !== '$HANDSEED')
+      .map(([, v]) => v);
+    expect(new Set(handles).size).toBe(handles.length);
+    for (const h of handles) expect(parseInt(h, 16)).toBeLessThan(seed);
+    const references = pairs.filter(([c]) => c === 330 || c === 340 || c === 350 || c === 390);
+    for (const [, v] of references) if (v !== '0') expect(handles).toContain(v);
+  });
+
+  it('marks every entity with its subclass', () => {
+    expect(dxf).toContain('100\nAcDbEntity\n8\n0\n100\nAcDbPolyline');
+    expect(dxf).toContain('100\nAcDbEntity\n8\n0\n100\nAcDbMText');
   });
 });

@@ -92,6 +92,7 @@ src/
   dxf/
     importer.ts     — DXF text → Polygon[] pipeline
     exporter.ts     — Polygon[] → DXF LWPOLYLINE & MTEXT text
+    document.ts     — AC1021 file structure (tables, blocks, objects, handles)
     aci.ts          — AutoCAD Color Index (ACI) lookup table
     encoding.ts     — DXF text decoding (UTF-8 / legacy code pages)
     endpoint-index.ts — Nearest free line end search for chaining
