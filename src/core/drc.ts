@@ -1,5 +1,6 @@
 import type { Polygon, DrcError, Layer } from '../types';
 import { polygonBbox, polygonEdgeDistance, polygonNarrowestPassage } from './geometry';
+import { BoxIndex } from './box-index';
 
 export interface DrcConfig {
   minApertureUm: number;
@@ -37,7 +38,8 @@ export function runDrc(shapes: Polygon[], layers: Layer[], config: DrcConfig): D
   let apertureCount = 0;
   for (const { shape } of items) {
     if (apertureCount >= MAX_APERTURE_ERRORS) break;
-    const { width, loc } = polygonNarrowestPassage(shape);
+    // Wider passages are of no interest, which lets most edge pairs be skipped.
+    const { width, loc } = polygonNarrowestPassage(shape, config.minApertureUm);
     if (width < config.minApertureUm) {
       apertureCount++;
       errors.push({
@@ -50,8 +52,16 @@ export function runDrc(shapes: Polygon[], layers: Layer[], config: DrcConfig): D
   }
 
   // Spacing check: real edge-to-edge distance with bbox pre-filter
+  const index = new BoxIndex(items.map((item) => item.bb));
+  const reach = config.minSpacingUm;
   spacingCheck: for (let i = 0; i < items.length; i++) {
-    for (let j = i + 1; j < items.length; j++) {
+    const { minX, minY, maxX, maxY } = items[i].bb;
+    // Only shapes whose bbox comes within the minimum spacing can violate it.
+    const near = index.query({
+      minX: minX - reach, minY: minY - reach, maxX: maxX + reach, maxY: maxY + reach,
+    });
+    for (const j of near) {
+      if (j <= i) continue;
       if (errors.length >= MAX_ERRORS) break spacingCheck;
 
       // bbox clearance is a lower bound of actual distance — skip if clearly far enough

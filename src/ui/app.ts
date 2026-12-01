@@ -31,6 +31,8 @@ import {
 } from '../state/docStore';
 import { importDxf, rechainImport, DEFAULT_GAP_TOLERANCE_UM, type ImportResult, normalizeKeepingOutlines, type OpenPath } from '../dxf/importer';
 import { decodeDxf } from '../dxf/encoding';
+import { DwgWorkerClient } from '../dwg/client';
+import type { DwgImport } from '../dwg/protocol';
 import { downloadDxf } from '../dxf/exporter';
 import { downloadPdf } from '../pdf/exporter';
 import { buildArtworkPdf } from '../pdf/artwork';
@@ -81,6 +83,13 @@ function computeNiceGridSize(zoom: number): number {
 /** How long a footer notification stays visible. */
 const NOTICE_MS = 6000;
 
+/** How the import dialog rebuilds a drawing when its settings change. */
+interface ImportRebuilder {
+  /** True when the drawing has open lines, so the gap tolerance matters. */
+  hasSegments: boolean;
+  rebuild: (gapToleranceUm: number, includeHidden: boolean) => ImportResult | Promise<ImportResult>;
+}
+
 export class App {
   private history: History;
   private renderer: CanvasRenderer;
@@ -115,7 +124,7 @@ export class App {
   private dragCounter = 0;
   private tempRefPoint: Point | null = null;
   /** Kept between imports so the DWG WASM module is initialized only once. */
-  private dwgWorker: Worker | null = null;
+  private readonly dwgWorker = new DwgWorkerClient();
   private dwgImportRunning = false;
 
   constructor(canvas: HTMLCanvasElement) {
@@ -1024,7 +1033,10 @@ export class App {
 
     try {
       const result = await importDxf(text);
-      await this.showImportDialog(result, file.name);
+      await this.showImportDialog(result, file.name, {
+        hasSegments: !!result.source?.segments.length,
+        rebuild: (gapToleranceUm, includeHidden) => rechainImport(result, gapToleranceUm, includeHidden),
+      });
     } catch (e) {
       await this.showMessageModal({ title: 'Import DXF', message: `DXF import failed: ${e}` });
     }
@@ -1035,55 +1047,37 @@ export class App {
   }
 
   private async loadDwgFile(file: File): Promise<void> {
-    // The shared worker handles one request at a time.
+    // The worker retains one drawing, until its import dialog is closed.
     if (this.dwgImportRunning) {
       this.showNotify('A DWG import is already in progress.');
       return;
     }
     this.dwgImportRunning = true;
-    this.setLoading(true, 'Parsing DWG…');
-    let result: ImportResult;
     try {
-      const buf = await file.arrayBuffer();
-      result = await this.runDwgWorker(buf);
-    } catch (e) {
-      await this.showMessageModal({
-        title: 'Import DWG',
-        message: `DWG import failed: ${e instanceof Error ? e.message : e}`,
-      });
-      return;
-    } finally {
+      this.setLoading(true, 'Parsing DWG…');
+      let parsed: DwgImport;
+      try {
+        parsed = await this.dwgWorker.parse(await file.arrayBuffer());
+      } catch (e) {
+        this.setLoading(false);
+        await this.showMessageModal({
+          title: 'Import DWG',
+          message: `DWG import failed: ${e instanceof Error ? e.message : e}`,
+        });
+        return;
+      }
       // Hide the overlay before showing any modal — it sits above modals (z-index)
       // and would otherwise block interaction with the import dialog.
       this.setLoading(false);
+      await this.showImportDialog(parsed.result, file.name, {
+        hasSegments: parsed.hasSegments,
+        rebuild: async (gapToleranceUm, includeHidden) =>
+          (await this.dwgWorker.rebuild(gapToleranceUm, includeHidden)).result,
+      });
+    } finally {
+      this.dwgWorker.release();
       this.dwgImportRunning = false;
     }
-
-    await this.showImportDialog(result, file.name);
-  }
-
-  /**
-   * Runs DWG parsing in a Web Worker and resolves the ImportResult. buf is transferred (zero-copy).
-   * A worker that reported a failure is discarded, as its WASM state may be corrupt.
-   */
-  private runDwgWorker(buf: ArrayBuffer): Promise<ImportResult> {
-    return new Promise<ImportResult>((resolve, reject) => {
-      const worker = this.dwgWorker
-        ?? new Worker(new URL('../dwg/worker.ts', import.meta.url), { type: 'module' });
-      this.dwgWorker = worker;
-      const fail = (message: string) => {
-        worker.terminate();
-        this.dwgWorker = null;
-        reject(new Error(message));
-      };
-      worker.onmessage = (e: MessageEvent<{ result?: ImportResult; error?: string }>) => {
-        if (e.data.error) fail(e.data.error);
-        else if (e.data.result) resolve(e.data.result);
-        else fail('Worker returned an invalid response');
-      };
-      worker.onerror = (e) => fail(e.message || 'The worker raised an error');
-      worker.postMessage({ buf }, [buf]);
-    });
   }
 
   /** Toggles the loading overlay. */
@@ -1132,7 +1126,9 @@ export class App {
     return meta.name;
   }
 
-  private async showImportDialog(parsed: ImportResult, fileName: string): Promise<void> {
+  private async showImportDialog(
+    parsed: ImportResult, fileName: string, source: ImportRebuilder,
+  ): Promise<void> {
     // Replaced whenever the gap tolerance changes.
     let result = parsed;
     // Open paths may still become shapes with a wider gap tolerance.
@@ -1306,6 +1302,11 @@ export class App {
       return type;
     };
 
+    /** Pending while the shown result is older than the settings; false if it stayed so. */
+    let rebuilding: Promise<boolean> | null = null;
+    let settingsChanged = false;
+    let closed = false;
+
     /** Refreshes everything that depends on the imported geometry. */
     const refresh = () => {
       for (const [name, setCount] of layerLabels) {
@@ -1328,24 +1329,60 @@ export class App {
       note.textContent = ignored.length > 0
         ? 'Ignored: ' + ignored.map(([t, c]) => `${c} ${formatIgnoredType(t)}`).join(', ')
         : '';
-      okBtn.disabled = result.polygons.length === 0 && !result.annotations?.length && selectedPaths().length === 0;
+      // During a rebuild OK stays usable and waits for it: leaving the gap field by
+      // clicking OK starts one, and that click must not be lost.
+      okBtn.disabled = !rebuilding
+        && result.polygons.length === 0 && !result.annotations?.length && selectedPaths().length === 0;
       updateDimensionsText();
     };
 
     // The tolerance is entered in drawing millimetres, so it depends on the unit choice.
-    const applyGapTolerance = () => {
+    const rebuild = () => {
       const minMm = Number(gapInput.min);
       const maxMm = Number(gapInput.max);
       const entered = Number(gapInput.value);
       const gapMm = Number.isFinite(entered) ? Math.min(maxMm, Math.max(minMm, entered)) : minMm;
       gapInput.value = String(gapMm);
-      result = rechainImport(parsed, Math.round((gapMm * 1000) / getRatio()), hiddenInput.checked);
-      refresh();
+      return source.rebuild(Math.round((gapMm * 1000) / getRatio()), hiddenInput.checked);
+    };
+
+    // A DXF is rebuilt at once. A DWG is rebuilt by its worker, one request at a
+    // time, and only the answer for the latest settings is shown.
+    const applyGapTolerance = () => {
+      if (rebuilding) {
+        settingsChanged = true;
+        return;
+      }
+      settingsChanged = false;
+      const first = rebuild();
+      if (!(first instanceof Promise)) {
+        result = first;
+        refresh();
+        return;
+      }
+      okBtn.disabled = false;
+      rebuilding = (async () => {
+        try {
+          let next = await first;
+          while (settingsChanged && !closed) {
+            settingsChanged = false;
+            next = await rebuild();
+          }
+          result = next;
+          return true;
+        } catch (e) {
+          if (!closed) this.showNotify(`Could not rebuild the drawing: ${e instanceof Error ? e.message : e}`);
+          return false;
+        } finally {
+          rebuilding = null;
+          if (!closed) refresh();
+        }
+      })();
     };
 
     gapInput.value = String(DEFAULT_GAP_TOLERANCE_UM / 1000);
-    gapRow.style.display = parsed.source?.segments.length ? 'flex' : 'none';
-    gapHint.style.display = parsed.source?.segments.length ? '' : 'none';
+    gapRow.style.display = source.hasSegments ? 'flex' : 'none';
+    gapHint.style.display = source.hasSegments ? '' : 'none';
     gapInput.addEventListener('change', applyGapTolerance);
     refsInput.checked = true;
     refsInput.addEventListener('change', refresh);
@@ -1357,6 +1394,7 @@ export class App {
 
     return new Promise<void>((resolve) => {
       const cleanup = () => {
+        closed = true;
         modal.style.display = 'none';
         unitSelect?.removeEventListener('change', applyGapTolerance);
         gapInput.removeEventListener('change', applyGapTolerance);
@@ -1368,9 +1406,20 @@ export class App {
         cancelBtn.removeEventListener('click', onCancel);
       };
 
+      let confirming = false;
       const onOk = async () => {
+        if (confirming) return;
+        confirming = true;
         // The dialog stays open until the target document is ready.
         okBtn.disabled = true;
+        if (rebuilding) {
+          const current = await rebuilding;
+          if (closed || !current) {
+            confirming = false;
+            return;
+          }
+          okBtn.disabled = true;
+        }
         cancelBtn.disabled = true;
 
         const selectedLayers = new Set(

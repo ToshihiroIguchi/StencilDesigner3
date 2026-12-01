@@ -48,6 +48,13 @@ describe('DRC with holes', () => {
     expect(polygonNarrowestPassage(p).width).toBeCloseTo(5, 6);
   });
 
+  it('narrowest passage below a limit matches the unlimited search', () => {
+    const p = framed('p', 1000, 5, 995);
+    expect(polygonNarrowestPassage(p, 30)).toEqual(polygonNarrowestPassage(p));
+    expect(polygonNarrowestPassage(p, 5).width).toBe(5);
+    expect(polygonNarrowestPassage(p, 2).width).toBe(2);
+  });
+
   it('narrowest passage of a sliver triangle is its minimum altitude', () => {
     const tri: Polygon = {
       id: 't', layer: '0', holes: [],

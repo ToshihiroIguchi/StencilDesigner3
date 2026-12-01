@@ -1,20 +1,14 @@
-// Web Worker that parses DWG off the main thread.
-// Receives { buf } from the main thread, runs importDwg, and returns the
-// ImportResult (structured-clone-safe plain data). On failure returns { error }.
+// Web Worker that parses DWG off the main thread. See protocol.ts for the messages.
 // The WASM is loaded inside this worker so the main thread is never blocked.
 
 import { importDwg } from './importer';
+import { createDwgSession } from './session';
+import type { DwgRequest } from './protocol';
 
-interface RequestMessage {
-  buf: ArrayBuffer;
-}
+const handle = createDwgSession((buf) => importDwg(buf));
 
-self.onmessage = async (e: MessageEvent<RequestMessage>) => {
-  try {
-    const result = await importDwg(e.data.buf);
-    // ImportResult is composed only of plain objects (Polygon/Layer/etc.).
-    (self as unknown as Worker).postMessage({ result });
-  } catch (err) {
-    (self as unknown as Worker).postMessage({ error: err instanceof Error ? err.message : String(err) });
-  }
+self.onmessage = async (e: MessageEvent<DwgRequest>) => {
+  // Responses are composed only of plain objects (Polygon/Layer/etc.).
+  const response = await handle(e.data);
+  if (response) (self as unknown as Worker).postMessage(response);
 };
