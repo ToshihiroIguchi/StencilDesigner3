@@ -1,6 +1,6 @@
 {
   "name": "stencil-designer-3",
-  "version": "1.7.0",
+  "version": "1.7.1",
   "description": "Browser-based 2D CAD editor for stencil/mask design",
   "license": "GPL-3.0-or-later",
   "type": "module",
