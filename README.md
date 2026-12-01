@@ -227,7 +227,7 @@ On Linux, open the port if you share the app and a firewall is active
 
 | Category | Details |
 |---|---|
-| **Drawing** | Rectangle (Box), Circle (64-sided polygon approximation), free Polygon, Fillet tool, Text tool (stencil font converted to aperture polygons via opentype.js), Slice tool (cut polygons along a straight line) |
+| **Drawing** | Rectangle (Box), Circle (polygon approximation), free Polygon, Fillet tool, Text tool (stencil font converted to aperture polygons via opentype.js), Slice tool (cut polygons along a straight line) |
 | **Editing** | Move, Duplicate / Array dialog (nx × ny grid with pitch), Clipboard operations (Cut, Copy, Paste, Duplicate), Delete |
 | **Annotations / Dimensions** | Interactive linear dimensions (horizontal & vertical with smart anchors tracking geometry), Centerlines between parallel edges, Leader arrows, Text notes (exported to DXF as MTEXT), Distance measurement tool |
 | **Boolean ops** | Union (merge), Difference (subtract) via Clipper-lib |
@@ -259,12 +259,12 @@ Select tools from the **left toolbar** or press the keyboard shortcut.
 - With a shape selected, the **right panel** shows X / Y / W / H inputs for precise positioning.
 
 #### Rectangle (R)
-- **Click** to set the first corner, then **drag** (or click again) to set the opposite corner.
-- Release to commit the rectangle.
+- **Drag** from one corner to the opposite corner, and release to commit the rectangle.
+- A single **click** places a rectangle of the size set in the right panel.
 
 #### Circle (C)
 - **Click** to set the center, **drag** to set the radius.
-- Circles are stored as 64-sided polygons (standard CAD approximation).
+- Circles are stored as polygons whose number of sides grows with the radius (standard CAD approximation).
 
 #### Polygon (P)
 - **Click** to add vertices one by one.

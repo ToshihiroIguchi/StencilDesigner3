@@ -13,6 +13,7 @@ import { escHtml } from './fileManager';
 export interface LayerPanelDeps {
   history: History;
   requestRender(): void;
+  notify?(msg: string): void;
 }
 
 let lastRenderedStateKey = '';
@@ -78,8 +79,8 @@ function setActiveLayer(deps: LayerPanelDeps, name: string): void {
   const state = deps.history.state;
   const layer = state.layers.find((l) => l.name === name);
   if (!layer) return;
-  if (layer.locked) return; // A locked layer cannot be the drawing target.
-  if (name === 'DIMENSIONS') return; // Auto-managed layer; shapes are never drawn on it.
+  if (layer.locked) { deps.notify?.(`Layer "${name}" is locked. Unlock it to draw on it.`); return; }
+  if (name === 'DIMENSIONS') { deps.notify?.('The DIMENSIONS layer is managed automatically; draw on another layer.'); return; }
   state.activeLayerName = name;
   if (!layer.visible) {
     state.layers = state.layers.map((l) => l.name === name ? { ...l, visible: true } : l);
@@ -139,12 +140,24 @@ function toggleLayerLocked(deps: LayerPanelDeps, name: string): void {
   deps.requestRender();
 }
 
+/** Characters DXF forbids in layer names (AutoCAD rejects such files). */
+const INVALID_LAYER_NAME_CHARS = /[<>/\\":;?*|=`,]/;
+const LAYER_NAME_RULES = 'Layer names cannot contain  < > / \\ " : ; ? * | = ` ,  and are at most 255 characters.';
+
+function isValidLayerName(name: string): boolean {
+  return name.length <= 255 && !INVALID_LAYER_NAME_CHARS.test(name);
+}
+
 export async function addLayer(deps: LayerPanelDeps): Promise<void> {
   const name = await showInputModal({ title: 'New Layer', label: 'Layer name:' });
   if (!name) return;
   const trimmed = name.trim();
   if (!trimmed) return;
   const state = deps.history.state;
+  if (!isValidLayerName(trimmed)) {
+    await showMessageModal({ title: 'New Layer', message: LAYER_NAME_RULES });
+    return;
+  }
   if (trimmed.toUpperCase() === 'DIMENSIONS') {
     await showMessageModal({ title: 'New Layer', message: '"DIMENSIONS" is a reserved layer name.' });
     return;
@@ -170,6 +183,10 @@ async function renameLayer(deps: LayerPanelDeps, name: string): Promise<void> {
   if (!newName || newName.trim() === name) return;
   const trimmed = newName.trim();
   const state = deps.history.state;
+  if (!isValidLayerName(trimmed)) {
+    await showMessageModal({ title: 'Rename Layer', message: LAYER_NAME_RULES });
+    return;
+  }
   if (trimmed.toUpperCase() === 'DIMENSIONS') {
     await showMessageModal({ title: 'Rename Layer', message: '"DIMENSIONS" is a reserved layer name.' });
     return;
@@ -185,6 +202,10 @@ async function renameLayer(deps: LayerPanelDeps, name: string): Promise<void> {
 
 async function deleteLayer(deps: LayerPanelDeps, name: string): Promise<void> {
   const state = deps.history.state;
+  if (name === '0') {
+    await showMessageModal({ title: 'Delete Layer', message: 'Layer "0" is required and cannot be deleted.' });
+    return;
+  }
   if (state.layers.length <= 1) {
     await showMessageModal({ title: 'Delete Layer', message: 'Cannot delete the last layer.' });
     return;

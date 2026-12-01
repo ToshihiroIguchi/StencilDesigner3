@@ -25,6 +25,11 @@ export class SelectTool extends BaseTool {
   private rubberBandStart: Point | null = null;
   private rubberBandEnd: Point | null = null;
 
+  /** True while selected shapes are being dragged (past the click threshold). */
+  isMoving(): boolean {
+    return this.isDragging && this.dragThresholdReached;
+  }
+
   getSelectionSnapResult(): SelectionSnapResult | null {
     return this.selectionSnap;
   }

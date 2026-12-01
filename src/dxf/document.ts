@@ -22,6 +22,9 @@ function push(out: string[], ...pairs: [number, string | number][]): void {
   for (const [code, value] of pairs) out.push(`${code}\n${value}`);
 }
 
+/** Registered application name for this app's extended data. */
+const APP_NAME = 'STENCILDESIGNER3';
+
 export class DxfDocument {
   private nextHandle = 1;
   private readonly entities: string[] = [];
@@ -99,6 +102,8 @@ export class DxfDocument {
           [70, l.locked ? 4 : 0], [62, l.visible ? aci : -aci], [420, parseInt(l.color.slice(1, 7), 16)],
           [6, l.linetype], [290, l.plot ? 1 : 0],
           [370, lineweight >= 0 ? lineweight : LINEWEIGHT_DEFAULT], [390, plotStyle]);
+        // Extended data keeps the aperture flag, which DXF has no field for.
+        if (l.isAperture) push(tables, [1001, APP_NAME], [1000, 'APERTURE']);
       }
     });
 
@@ -108,8 +113,10 @@ export class DxfDocument {
     });
     table('VIEW', 0, () => {});
     table('UCS', 0, () => {});
-    table('APPID', 1, (owner) => {
+    table('APPID', 2, (owner) => {
       record('APPID', owner, 'AcDbRegAppTableRecord', 'ACAD');
+      push(tables, [70, 0]);
+      record('APPID', owner, 'AcDbRegAppTableRecord', APP_NAME);
       push(tables, [70, 0]);
     });
     table('DIMSTYLE', 1, (owner) => {

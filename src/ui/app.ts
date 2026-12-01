@@ -66,6 +66,7 @@ import {
 } from './rightPanel';
 import { toggleZoomMenu, closeZoomMenu, toggleFileMenu, closeFileMenu } from './menus';
 import { bindPanelInputs } from './panelBindings';
+import { watchOtherTabs } from './tabGuard';
 
 type AnyTool = SelectTool | RectTool | CircleTool | FilletTool | PolygonTool | MeasureTool | DimensionTool | CenterlineTool | ArrowTool | TextTool | AnnotationTool | CutTool;
 
@@ -185,6 +186,15 @@ export class App {
     );
 
     this.requestRender();
+
+    watchOtherTabs(() => {
+      void this.showMessageModal({
+        title: 'Open in another tab',
+        message: 'StencilDesigner3 is open in another tab of this browser. '
+          + 'Each tab saves its own copy, so the tab that saves last overwrites changes made in the other. '
+          + 'Please work in only one tab.',
+      });
+    });
 
     window.addEventListener('resize', () => {
       this.renderer.resize();
@@ -324,6 +334,7 @@ export class App {
     this.updateFooter(state);
     this.updateRightPanel(state);
     this.updateUndoButtons();
+    document.getElementById('btn-snap')?.classList.toggle('active', state.snapEnabled);
   }
 
   /** Re-runs the DRC only when its inputs change, so panning and zooming stay cheap. */
@@ -331,7 +342,7 @@ export class App {
     const prev = this.drcInputs;
     if (prev && prev[0] === state.shapes && prev[1] === state.layers && prev[2] === this.drcConfig) return;
     this.drcInputs = [state.shapes, state.layers, this.drcConfig];
-    this.drcErrors = runDrc(state.shapes, state.layers, this.drcConfig);
+    this.drcErrors = runDrc(state.shapes, state.layers, this.drcConfig, state.displayUnit);
   }
 
   private setupEventListeners(): void {
@@ -429,6 +440,7 @@ export class App {
       setFilletRadius: (um) => { this.filletRadius = um; },
       getDrcConfig: () => this.drcConfig,
       setDrcConfig: (cfg) => { this.drcConfig = cfg; },
+      notify: (msg) => this.showNotify(msg),
     });
 
     // Reference lines panel
@@ -627,8 +639,8 @@ export class App {
   private setZoom(newZoom: number, anchorCanvasX?: number, anchorCanvasY?: number): void {
     const state = this.history.state;
     // Lower bound must be small enough to fit large drawings (e.g. multi-metre
-    // DWG sheets): 1e-6 px/µm fits content up to roughly 500 m wide.
-    const z = Math.max(0.000001, Math.min(50, newZoom));
+    // DWG sheets): 1e-9 px/µm fits content up to roughly 500 km wide.
+    const z = Math.max(1e-9, Math.min(50, newZoom));
     if (anchorCanvasX !== undefined && anchorCanvasY !== undefined) {
       state.panX = anchorCanvasX - (anchorCanvasX - state.panX) * (z / state.zoom);
       state.panY = anchorCanvasY - (anchorCanvasY - state.panY) * (z / state.zoom);
@@ -721,12 +733,23 @@ export class App {
         if (key === 'c') { e.preventDefault(); this.copySelectedToClipboard(); return; }
         if (key === 'x') { e.preventDefault(); this.cutSelected(); return; }
         if (key === 'v') { e.preventDefault(); this.pasteFromClipboard(); return; }
-        if (key === 'd') { e.preventDefault(); this.duplicateSelected(); return; }
+        if (key === 'd') { e.preventDefault(); void this.doDuplicate(); return; }
       }
     }
     if (!inInput && !this.isAnyModalOpen() && !e.ctrlKey && !e.metaKey) {
       if (e.key === '?' || e.key === 'h' || e.key === 'H') { e.preventDefault(); this.toggleHelpModal(); return; }
-      if (e.key === 'g' || e.key === 'G' || e.key === 'o' || e.key === 'O') {
+      if (e.key === 'o' || e.key === 'O') {
+        e.preventDefault();
+        if (this.tempRefPoint) {
+          this.tempRefPoint = null;
+          this.showNotify("Temporary reference point cleared.");
+          const relCoords = document.getElementById('footer-rel-coords');
+          if (relCoords) relCoords.style.display = 'none';
+          this.requestRender();
+        }
+        return;
+      }
+      if (e.key === 'g' || e.key === 'G') {
         e.preventDefault();
         const activeSnap = this.activeTool.getSnap();
         if (activeSnap) {
@@ -801,6 +824,7 @@ export class App {
       }
     }
     if (e.key === 'Escape') {
+      if (this.closeEscapableDialog(target)) return;
       this.cancelDiffMode();
       this.closeHelpModal();
       // Let focused inputs and open modals handle Escape themselves
@@ -815,6 +839,30 @@ export class App {
     if (!inInput && !this.isAnyModalOpen()) {
       this.activeTool.onKeyDown(e.key, this.history.state);
     }
+  }
+
+  /** Closes the dialog that has no Escape handling of its own. Returns true if one was closed. */
+  private closeEscapableDialog(target: HTMLElement): boolean {
+    const open = (id: string) => {
+      const el = document.getElementById(id);
+      return !!el && el.style.display !== 'none';
+    };
+    // A dialog on top (confirmation, input, copy, PDF) handles Escape itself.
+    if (['message-modal', 'input-modal', 'duplicate-modal', 'pdf-modal'].some(open)) return false;
+    if (open('dxf-import-modal')) {
+      document.getElementById('dxf-import-cancel')?.click();
+      return true;
+    }
+    if (open('layer-delete-modal')) {
+      document.getElementById('layer-delete-cancel')?.click();
+      return true;
+    }
+    // The rename field of the document list handles its own Escape.
+    if (open('file-manager-modal') && !target.classList.contains('fm-name-input')) {
+      document.getElementById('fm-close')?.click();
+      return true;
+    }
+    return false;
   }
 
   setTool(tool: ToolType): void {
@@ -865,7 +913,13 @@ export class App {
     this.requestRender();
   }
 
+  /** True while a shape is being dragged: history edits would be overwritten when the drag ends. */
+  private isMovingSelection(): boolean {
+    return this.activeTool instanceof SelectTool && this.activeTool.isMoving();
+  }
+
   undo(): void {
+    if (this.isMovingSelection()) return;
     if (this.history.undo()) {
       this.pruneSelection();
       markDirty();
@@ -874,6 +928,7 @@ export class App {
   }
 
   redo(): void {
+    if (this.isMovingSelection()) return;
     if (this.history.redo()) {
       this.pruneSelection();
       markDirty();
@@ -894,6 +949,7 @@ export class App {
   }
 
   deleteSelected(): void {
+    if (this.isMovingSelection()) return;
     const state = this.history.state;
     if (state.selection.length === 0) return;
     this.history.execute(new DeleteCommand(state.selection));
@@ -908,7 +964,11 @@ export class App {
       await this.showMessageModal({ title: 'Union', message: 'Select at least 2 shapes for Union.' });
       return;
     }
+    const countBefore = state.shapes.length;
     this.history.execute(new UnionCommand(sel));
+    if (this.history.state.shapes.length === countBefore) {
+      this.showNotify('The selected shapes do not touch, so they stay separate.');
+    }
     markDirty();
     this.requestRender();
   }
@@ -952,6 +1012,13 @@ export class App {
       if (hit.shapeId === this.diffBaseId) return;
       const baseSel: Selection = { type: 'polygon', shapeId: this.diffBaseId, index: -1, holeIndex: -1 };
       const cutSel: Selection = { type: 'polygon', shapeId: hit.shapeId, index: -1, holeIndex: -1 };
+      const a = polygonBbox(state.shapes.find((s) => s.id === this.diffBaseId)!);
+      const b = polygonBbox(state.shapes.find((s) => s.id === hit.shapeId)!);
+      if (a.maxX <= b.minX || b.maxX <= a.minX || a.maxY <= b.minY || b.maxY <= a.minY) {
+        this.showNotify('The shapes do not overlap, so nothing was cut.');
+        this.cancelDiffMode();
+        return;
+      }
       this.history.execute(new DifferenceCommand(baseSel, cutSel));
       markDirty();
       this.diffStep = 0;
@@ -1002,7 +1069,22 @@ export class App {
 
   pasteFromClipboard(): void {
     if (this.clipboard.length === 0) return;
-    const pasted = this.clipboard.map((p) => translatePolygon(p, this.duplicatePitchX, this.duplicatePitchY));
+    const state = this.history.state;
+    const layerMap = new Map(state.layers.map((l) => [l.name, l]));
+    // A shape whose layer was deleted goes to the active layer; locked or hidden layers are refused.
+    const target = this.clipboard.map((p) => (layerMap.has(p.layer) ? p : { ...p, layer: state.activeLayerName }));
+    const allowed = target.filter((p) => {
+      const l = layerMap.get(p.layer);
+      return !l || (!l.locked && l.visible);
+    });
+    if (allowed.length === 0) {
+      this.showNotify('Cannot paste: the layer is locked or hidden.');
+      return;
+    }
+    if (allowed.length < target.length) {
+      this.showNotify(`${target.length - allowed.length} shape(s) were not pasted: their layer is locked or hidden.`);
+    }
+    const pasted = allowed.map((p) => translatePolygon(p, this.duplicatePitchX, this.duplicatePitchY));
     this.clipboard = pasted.map((p) => clonePolygon(p));
     this.history.execute(new PasteCommand(pasted));
     markDirty();
@@ -1139,7 +1221,7 @@ export class App {
         .join('\n');
       await this.showMessageModal({
         title: 'Import CAD Drawing',
-        message: `No importable geometry was found.\n${ignored ? `\nUnsupported / skipped entities:\n${ignored}` : ''}`,
+        message: `No importable geometry was found. The file may be empty or damaged.\n${ignored ? `\nUnsupported / skipped entities:\n${ignored}` : ''}`,
       });
       return;
     }
@@ -1512,10 +1594,11 @@ export class App {
 
         const dropped = (result.ignoredCounts['DROPPED_DEGENERATE'] ?? 0) + scaled.degenerateCount -
           (refsInput.checked ? (result.degenerateAsPaths ?? 0) + scaled.degenerateAsPaths : 0);
-        let msg = `Imported ${polygonsToImport.length} shapes` +
-          (annotationsToImport.length > 0 ? ` and ${annotationsToImport.length} text notes` : '') +
+        const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+        let msg = `Imported ${plural(polygonsToImport.length, 'shape', 'shapes')}` +
+          (annotationsToImport.length > 0 ? ` and ${plural(annotationsToImport.length, 'text note', 'text notes')}` : '') +
           (referencesToImport.length > 0 ? ` and ${referencesToImport.length} reference lines` : '') +
-          ` across ${selectedLayers.size} layers.`;
+          ` across ${plural(selectedLayers.size, 'layer', 'layers')}.`;
         const imported = this.history.state.layers.filter((l) => selectedLayers.has(l.name));
         const hidden = imported.filter((l) => !l.visible).length;
         const locked = imported.filter((l) => l.locked).length;
@@ -1756,7 +1839,10 @@ export class App {
     this.isPanning = false;
     this.mouseDownOnCanvas = false;
     setAutosavePaused(false);
+    // A stored document carries the tool it was saved with; the tool in use stays active.
+    const toolInUse = this.history.state.activeTool;
     this.history.loadState(state);
+    this.setTool(toolInUse);
     const s = this.history.state;
     s.gridSize = computeNiceGridSize(s.zoom);
     if (this.isDocumentEmpty()) {
@@ -1877,6 +1963,7 @@ export class App {
     // Preserve display unit and snap preference from the current session
     this.history.state.displayUnit = prev.displayUnit;
     this.history.state.snapEnabled = prev.snapEnabled;
+    this.setTool(prev.activeTool);
     markDirty();
     this.requestRender();
   }
@@ -1913,7 +2000,7 @@ export class App {
   // ─── Layer panel ────────────────────────────────────────────────────────────
 
   private get layerPanelDeps(): LayerPanelDeps {
-    return { history: this.history, requestRender: () => this.requestRender() };
+    return { history: this.history, requestRender: () => this.requestRender(), notify: (msg) => this.showNotify(msg) };
   }
 
   private renderLayerPanel(state: AppState): void {

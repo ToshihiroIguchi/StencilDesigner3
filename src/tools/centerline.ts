@@ -10,6 +10,16 @@ import type { SnapResult } from '../core/snap';
 
 type Step = 'edge1' | 'edge2';
 
+/** An edge snap, or a midpoint snap read as the middle of its edge. Anything else is not an edge. */
+function asEdgeSnap(s: SnapResult): SnapResult | null {
+  if (s.ref?.kind === 'edge') return s;
+  if (s.ref?.kind === 'midpoint') {
+    const { shapeId, ringIndex, edgeStartId, edgeEndId } = s.ref;
+    return { ...s, ref: { kind: 'edge', shapeId, ringIndex, edgeStartId, edgeEndId, t: 0.5 } };
+  }
+  return null;
+}
+
 export class CenterlineTool extends BaseTool {
   private step: Step = 'edge1';
   private edge1: DimensionAnchor | null = null;
@@ -21,8 +31,8 @@ export class CenterlineTool extends BaseTool {
 
   onMouseDown(worldPt: Point, _canvasPt: Point, _shift: boolean, state: AppState): void {
     if (this.isDimensionsLayerBlocked(state)) return;
-    const s = this.ctx.getSnap(worldPt);
-    if (s.ref?.kind !== 'edge') return; // require edge snap
+    const s = asEdgeSnap(this.ctx.getSnap(worldPt));
+    if (!s || s.ref?.kind !== 'edge') return; // require edge snap
 
     const ea: DimensionAnchor = {
       kind: 'edge',
@@ -76,8 +86,7 @@ export class CenterlineTool extends BaseTool {
   }
 
   onMouseMove(worldPt: Point, _canvasPt: Point, _shift: boolean, _state: AppState): void {
-    const s = this.ctx.getSnap(worldPt);
-    this.hoverSnap = s.ref?.kind === 'edge' ? s : null;
+    this.hoverSnap = asEdgeSnap(this.ctx.getSnap(worldPt));
     this.snap = this.hoverSnap;
     this.ctx.requestRender();
   }

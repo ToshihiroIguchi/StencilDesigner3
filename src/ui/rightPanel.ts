@@ -76,14 +76,17 @@ export function updateFooter(state: AppState, deps: PanelDeps): void {
     const sel = state.selection;
     let w = 0, h = 0, a = 0;
     if (sel.length > 0) {
+      // W and H are the combined bounding box, as in the selection panel.
       const ids = new Set(sel.map((s) => s.shapeId));
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
       for (const shape of state.shapes) {
         if (!ids.has(shape.id)) continue;
         const bb = polygonBbox(shape);
-        w = Math.max(w, bb.maxX - bb.minX);
-        h = Math.max(h, bb.maxY - bb.minY);
+        minX = Math.min(minX, bb.minX); minY = Math.min(minY, bb.minY);
+        maxX = Math.max(maxX, bb.maxX); maxY = Math.max(maxY, bb.maxY);
         a += polygonArea(shape);
       }
+      if (maxX >= minX) { w = maxX - minX; h = maxY - minY; }
     }
     if (el('footer-w')) el('footer-w')!.textContent = f(w);
     if (el('footer-h')) el('footer-h')!.textContent = f(h);
@@ -101,7 +104,9 @@ export function updateFooter(state: AppState, deps: PanelDeps): void {
       ? `${pxPerMm.toFixed(0)} px/mm`
       : pxPerMm >= 10
         ? `${pxPerMm.toFixed(1)} px/mm`
-        : `${pxPerMm.toFixed(2)} px/mm`;
+        : pxPerMm >= 0.01
+          ? `${pxPerMm.toFixed(2)} px/mm`
+          : `${pxPerMm.toExponential(1)} px/mm`;
     el('footer-zoom')!.textContent = zoomLabel;
   }
 }
