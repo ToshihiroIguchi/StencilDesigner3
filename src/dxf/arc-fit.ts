@@ -112,6 +112,19 @@ export function ringToArcVertices(ring: Ring): ArcVertex[] {
     if (whole) { emitArc(0, n, whole); return out; }
   }
 
+  // Start the scan at a vertex that is not inside an arc, so an arc spanning index 0 stays whole.
+  let first = 0;
+  if (n > MIN_ARC_SEGMENTS) {
+    for (let v = 0; v < n; v++) {
+      let inside = false;
+      for (let j = 1; j < MIN_ARC_SEGMENTS && !inside; j++) {
+        if (fitRun(pts, (v - j + n) % n, MIN_ARC_SEGMENTS)) inside = true;
+      }
+      if (!inside) { first = v; break; }
+    }
+  }
+  if (first !== 0) pts.push(...pts.splice(0, first));
+
   let i = 0;
   while (i < n) {
     let best: { len: number; fit: RunFit } | null = null;

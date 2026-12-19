@@ -62,6 +62,17 @@ describe('ringToArcVertices', () => {
     for (const v of verts) expect(v.bulge).toBeGreaterThan(0);
   });
 
+  it('keeps an arc whole when vertex 0 lies in the middle of a fillet', () => {
+    const rect = rectToPolygon(0, 0, 20000, 10000);
+    const { ring } = roundAllCorners(rect.outer, 2000);
+    // Find a vertex strictly inside a fillet: both neighbours are close and the turn is gentle.
+    const mid = Math.floor(ring.length / 8);
+    const rotated = [...ring.slice(mid), ...ring.slice(0, mid)];
+    const verts = ringToArcVertices(rotated);
+    expect(verts.filter((v) => v.bulge !== 0).length).toBe(4);
+    expect(verts.length).toBe(8);
+  });
+
   it('rounded rectangle becomes 4 lines and 4 arcs', () => {
     const rect = rectToPolygon(0, 0, 20000, 10000);
     const { ring } = roundAllCorners(rect.outer, 2000);
