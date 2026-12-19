@@ -144,12 +144,15 @@ export function runDrc(
       if (count >= MAX_ISLAND_ERRORS) break;
       if (shape.holes.length === 0) continue;
       count++;
-      const h = shape.holes[0];
-      const xs = h.map((p) => p.x), ys = h.map((p) => p.y);
-      const loc = {
-        x: Math.round((Math.min(...xs) + Math.max(...xs)) / 2),
-        y: Math.round((Math.min(...ys) + Math.max(...ys)) / 2),
-      };
+      // A loop rather than Math.min(...spread): imported rings can be too long for the call stack.
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+      for (const p of shape.holes[0]) {
+        if (p.x < minX) minX = p.x;
+        if (p.x > maxX) maxX = p.x;
+        if (p.y < minY) minY = p.y;
+        if (p.y > maxY) maxY = p.y;
+      }
+      const loc = { x: Math.round((minX + maxX) / 2), y: Math.round((minY + maxY) / 2) };
       const n = shape.holes.length;
       errors.push({
         shapeId: shape.id,
