@@ -59,7 +59,9 @@ function fakeFont(rings: Array<Array<[number, number]>>): Font {
 describe('text-to-polygon grouping', () => {
   const sq = (a: number, b: number): Array<[number, number]> => [[a, a], [b, a], [b, b], [a, b]];
   it('keeps islands inside holes (even-depth rings are outers)', () => {
-    const font = fakeFont([sq(0, 600), sq(100, 500), sq(200, 400)]);
+    // Font convention: holes wind opposite to their parent contour (non-zero rule).
+    const rev = (r: Array<[number, number]>) => [...r].reverse();
+    const font = fakeFont([sq(0, 600), rev(sq(100, 500)), sq(200, 400)]);
     const polys = textToPolygons('@', font, 700, 0, 0, 0, '0');
     expect(polys.length).toBe(2);
     const total = polys.reduce((s, p) => s + polyArea(p), 0);

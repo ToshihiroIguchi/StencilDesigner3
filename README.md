@@ -227,14 +227,14 @@ On Linux, open the port if you share the app and a firewall is active
 
 | Category | Details |
 |---|---|
-| **Drawing** | Rectangle (Box), Circle (polygon approximation), free Polygon, Fillet tool, Text tool (Big Shoulders Stencil Display font converted to aperture polygons via opentype.js), Slice tool (cut polygons along a straight line) |
+| **Drawing** | Rectangle (Box), Circle (polygon approximation), free Polygon, Fillet tool, Text tool (solid Noto Sans JP font converted to aperture polygons via opentype.js), Slice tool (cut polygons along a straight line) |
 | **Editing** | Move, Duplicate / Array dialog (nx × ny grid with pitch), Clipboard operations (Cut, Copy, Paste, Duplicate), Delete |
 | **Annotations / Dimensions** | Interactive linear dimensions (horizontal & vertical with smart anchors tracking geometry), Centerlines between parallel edges, Leader arrows, Text notes (exported to DXF as MTEXT), Distance measurement tool |
 | **Boolean ops** | Union (merge), Difference (subtract) via Clipper-lib |
 | **DXF I/O** | Import LWPOLYLINE / LINE entities from DXF; export all shapes as LWPOLYLINE (circular runs such as circles, fillets and imported arcs are written as bulge arcs, detected within a 2 µm tolerance; other edges stay straight) and text notes as MTEXT |
 | **DWG import** | Import DWG drawings (LINE / LWPOLYLINE / POLYLINE / ARC / CIRCLE / ELLIPSE / SPLINE, plus INSERT / MINSERT block expansion) via the bundled GNU LibreDWG (WebAssembly), decoded off the main thread in a Web Worker |
 | **PDF export** | Vector A4 / A3 review drawing (standard scale, aperture fills, title block, dimensions, notes, Japanese font embedding via Noto Sans JP) and 1:1 artwork |
-| **DRC** | Minimum aperture check (narrowest passage width), minimum spacing check, overlap detection, minimum aperture area, minimum corner angle |
+| **DRC** | Minimum aperture check (narrowest opening width), minimum spacing check (emulsion width between and within shapes), overlap detection, minimum aperture area, minimum corner angle |
 | **Properties** | Numeric X / Y position and W / H size editing in the right panel |
 | **Grid & Snapping** | Adaptive major grid + 1/5 sub-grid; smart proximity corner-to-corner snapping, vertex/edge/center/midpoint snap, temporary reference point (G / O) |
 | **Rulers** | Horizontal and vertical rulers with major and minor tick marks |
@@ -277,7 +277,7 @@ Select tools from the **left toolbar** or press the keyboard shortcut.
 - Switch to the Text tool or press `T`.
 - Configure the text size (cap-height in mm) and letter spacing in the right panel.
 - Click the canvas to open an in-place text entry box.
-- Press **Enter** to convert the text into stencil aperture polygons using the bundled *Big Shoulders Stencil Display* font, or **Esc** to cancel.
+- Press **Enter** to convert the text into aperture polygons using the bundled solid *Noto Sans JP* font (Latin, kana and JIS X 0208 kanji; characters without a glyph are rejected with a message), or **Esc** to cancel.
 
 #### Fillet (F)
 - Select a polygon, then switch to the Fillet tool.
@@ -401,15 +401,16 @@ The DRC panel is always visible in the **right panel**. DRC runs automatically e
 
 | Parameter | Default | Description |
 |---|---|---|
-| **Min aperture** | 30 µm | Minimum narrowest-passage width of a single shape. Catches thin arms in L-shapes that a bounding-box check would miss. |
-| **Min spacing** | 30 µm | Minimum edge-to-edge distance between any two shapes. |
+| **Min aperture** | 30 µm | Minimum width of the opening within a single shape. Catches thin arms in L-shapes that a bounding-box check would miss. |
+| **Min spacing** | 30 µm | Minimum width of emulsion: the edge-to-edge distance between any two shapes, and emulsion enclosed by one shape (a notch in its outline or a hole in the opening). |
 | **Min area** | 0 (off) | Minimum aperture area (holes subtracted), entered in the display unit squared (mm² or µm²). `0` disables the check. |
 | **Min corner angle** | 0 (off) | Minimum interior angle of the opening at each corner, in degrees. `0` disables the check. |
 
-- **Error** (red dashed outline): aperture too small, or shapes overlap.
-- **Warning** (yellow): shapes are closer than the min spacing threshold.
+- **Error** (red dashed outline): aperture too small.
+- **Warning** (yellow): emulsion narrower than the min spacing threshold, or shapes that overlap. Overlapping openings merge on the screen, but leave doubled outlines in the DXF: union them.
 - **Warning** (yellow) is also raised for apertures smaller than the min area and for corners of the opening sharper than the min corner angle.
-- Findings are limited per category to keep the list readable: aperture 10, spacing / overlap 20, area 10, corners 10.
+- Width checks measure acute wedges of the outline down to their flat tip, but ignore the few-µm steps where two edges run apart (as left by merged font contours).
+- Findings are limited per category to keep the list readable: aperture 10, spacing / overlap between shapes 20, emulsion within a shape 10, area 10, corners 10.
 - Click an error in the DRC list to pan the view to the violation location.
 - Settings are persisted to IndexedDB and survive page refresh.
 
@@ -668,7 +669,7 @@ src/
 │   ├── centerline-geometry.ts — Midline calculation between parallel edges
 │   ├── curve-approx.ts   — Arc / bulge / spline approximation shared by DXF and DWG import
 │   ├── lineweight.ts     — Standard DXF / DWG lineweight table and mapping
-│   ├── font-loader.ts    — Lazy OpenType font loader (Big Shoulders Stencil)
+│   ├── font-loader.ts    — Lazy OpenType font loader (Noto Sans JP)
 │   ├── text-to-polygon.ts — Glyphs to aperture polygon conversion
 │   ├── format.ts         — Coordinate and unit formatting (mm / µm)
 │   └── vertex.ts         — Persistent vertex identity management
@@ -741,7 +742,7 @@ src/
 | DXF export | Custom LWPOLYLINE / MTEXT writer |
 | DWG import | [GNU LibreDWG](https://www.gnu.org/software/libredwg/) via [@mlightcad/libredwg-web](https://github.com/mlightcad/libredwg-web) (WebAssembly) |
 | PDF export | [jsPDF](https://github.com/parallax/jsPDF) 4.x with Noto Sans JP font embedding |
-| Font & glyphs | [opentype.js](https://opentype.js.org/) 2.x (*Big Shoulders Stencil Display*) |
+| Font & glyphs | [opentype.js](https://opentype.js.org/) 2.x (*Noto Sans JP*) |
 | Persistence | [localforage](https://localforage.github.io/localForage/) 1.x (IndexedDB) |
 | Unit tests | [Vitest](https://vitest.dev/) 5.x |
 | E2E tests | [Playwright](https://playwright.dev/) 1.x |

@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import type { Polygon, Layer } from '../../src/types';
 import type { DwgDatabase, DwgEntity, DwgBlockRecordTableEntry } from '@mlightcad/libredwg-web';
-import { polygonEdgeDistance, polygonNarrowestPassage, polygonsOverlap } from '../../src/core/geometry';
+import { polygonEdgeDistance, polygonNarrowestWidths, polygonsOverlap } from '../../src/core/geometry';
 import { runDrc } from '../../src/core/drc';
 import { convertDwgDatabase } from '../../src/dwg/importer';
 import { flattenEntities, buildBlockMap } from '../../src/dwg/blocks';
@@ -40,19 +40,19 @@ describe('DRC with holes', () => {
     const b = rect(210, 210, 790, 790, 'b');
     const errs = runDrc([a, b], [layer0], { minApertureUm: 30, minSpacingUm: 30 });
     expect(errs.some((e) => e.message.startsWith('Spacing'))).toBe(true);
-    expect(errs.some((e) => e.message === 'Shapes overlap')).toBe(false);
+    expect(errs.some((e) => e.message.startsWith('Shapes overlap'))).toBe(false);
   });
 
   it('narrowest passage measures outer-vs-hole walls', () => {
     const p = framed('p', 1000, 5, 995);
-    expect(polygonNarrowestPassage(p).width).toBeCloseTo(5, 6);
+    expect(polygonNarrowestWidths(p).aperture.width).toBeCloseTo(5, 6);
   });
 
   it('narrowest passage below a limit matches the unlimited search', () => {
     const p = framed('p', 1000, 5, 995);
-    expect(polygonNarrowestPassage(p, 30)).toEqual(polygonNarrowestPassage(p));
-    expect(polygonNarrowestPassage(p, 5).width).toBe(5);
-    expect(polygonNarrowestPassage(p, 2).width).toBe(2);
+    expect(polygonNarrowestWidths(p, 30).aperture).toEqual(polygonNarrowestWidths(p).aperture);
+    expect(polygonNarrowestWidths(p, 5).aperture.width).toBe(5);
+    expect(polygonNarrowestWidths(p, 2).aperture.width).toBe(2);
   });
 
   it('narrowest passage of a sliver triangle is its minimum altitude', () => {
@@ -60,7 +60,7 @@ describe('DRC with holes', () => {
       id: 't', layer: '0', holes: [],
       outer: [{ x: 0, y: 0 }, { x: 10000, y: 0 }, { x: 5000, y: 10 }],
     };
-    expect(polygonNarrowestPassage(tri).width).toBeCloseTo(10, 1);
+    expect(polygonNarrowestWidths(tri).aperture.width).toBeCloseTo(10, 1);
     const errs = runDrc([tri], [layer0], { minApertureUm: 30, minSpacingUm: 30 });
     expect(errs.some((e) => e.message.startsWith('Aperture'))).toBe(true);
   });

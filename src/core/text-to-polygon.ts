@@ -1,15 +1,24 @@
 import type { Font, Glyph } from 'opentype.js';
 import type { Polygon, Ring } from '../types';
-import { newId } from '../types';
-import { normalize } from '../normalize';
+import { unionRings } from './boolean';
 import { vertex } from './vertex';
 
 const CUBIC_SEGMENTS = 16;
 const QUAD_SEGMENTS = 8;
 
-/** Returns true when every character is ASCII printable (U+0020–U+007E, non-empty). */
-export function isAsciiPrintable(text: string): boolean {
-  return /^[\x20-\x7E]+$/.test(text);
+/**
+ * Returns the distinct characters of `text` that the font cannot draw
+ * (glyph index 0 = .notdef). Control characters are ignored.
+ */
+export function findMissingGlyphs(text: string, font: Font): string[] {
+  const missing = new Set<string>();
+  // opentype.js types omit Font.glyphs; glyph 0 (.notdef) is what unmapped characters resolve to.
+  const notdef = (font as unknown as { glyphs: { get(i: number): Glyph } }).glyphs.get(0);
+  for (const ch of text) {
+    if (/[\u0000-\u001F\u007F]/.test(ch)) continue;
+    if (font.charToGlyph(ch) === notdef) missing.add(ch);
+  }
+  return [...missing];
 }
 
 /**
@@ -29,9 +38,11 @@ export function computeTextAdvance(
       : Math.round(font.unitsPerEm * 0.7);
   const scale = capHeightUm / capHeightFU;
   let advance = 0;
-  for (let i = 0; i < text.length; i++) {
-    const glyph: Glyph = font.charToGlyph(text[i]);
-    const nextGlyph: Glyph | null = i + 1 < text.length ? font.charToGlyph(text[i + 1]) : null;
+  // Code points, not UTF-16 units, so characters outside the BMP stay whole.
+  const chars = Array.from(text);
+  for (let i = 0; i < chars.length; i++) {
+    const glyph: Glyph = font.charToGlyph(chars[i]);
+    const nextGlyph: Glyph | null = i + 1 < chars.length ? font.charToGlyph(chars[i + 1]) : null;
     const kern = nextGlyph ? font.getKerningValue(glyph, nextGlyph) : 0;
     advance += Math.round((glyph.advanceWidth + kern) * scale) + letterSpacingUm;
   }
@@ -65,15 +76,17 @@ export function textToPolygons(
   const result: Polygon[] = [];
   let cursorX = originX;
 
-  for (let i = 0; i < text.length; i++) {
-    const char = text[i];
-    const glyph: Glyph = font.charToGlyph(char);
+  // Code points, not UTF-16 units, so characters outside the BMP stay whole.
+  const chars = Array.from(text);
+  for (let i = 0; i < chars.length; i++) {
+    const glyph: Glyph = font.charToGlyph(chars[i]);
 
     const rings = glyphToRings(glyph, scale, cursorX, originY, font.unitsPerEm);
-    const polys = groupRingsToPolygons(rings, layer);
+    // Non-zero winding: font contours may overlap (common in CJK glyphs).
+    const polys = unionRings(rings, layer);
     result.push(...polys);
 
-    const nextGlyph: Glyph | null = i + 1 < text.length ? font.charToGlyph(text[i + 1]) : null;
+    const nextGlyph: Glyph | null = i + 1 < chars.length ? font.charToGlyph(chars[i + 1]) : null;
     const kern = nextGlyph ? font.getKerningValue(glyph, nextGlyph) : 0;
     cursorX += Math.round((glyph.advanceWidth + kern) * scale) + letterSpacingUm;
   }
@@ -154,76 +167,4 @@ function glyphToRings(
   }
   if (cur.length >= 3) rings.push(cur);
   return rings;
-}
-
-// ── Ring grouping ─────────────────────────────────────────────────────────────
-
-function signedArea(ring: Ring): number {
-  let a = 0;
-  const n = ring.length;
-  for (let i = 0; i < n; i++) {
-    const j = (i + 1) % n;
-    a += ring[i].x * ring[j].y;
-    a -= ring[j].x * ring[i].y;
-  }
-  return a / 2;
-}
-
-/** Ray-cast point-in-polygon (even–odd rule). */
-function pointInRing(px: number, py: number, ring: Ring): boolean {
-  let inside = false;
-  const n = ring.length;
-  for (let i = 0, j = n - 1; i < n; j = i++) {
-    const xi = ring[i].x, yi = ring[i].y;
-    const xj = ring[j].x, yj = ring[j].y;
-    if ((yi > py) !== (yj > py) && px < ((xj - xi) * (py - yi)) / (yj - yi) + xi) {
-      inside = !inside;
-    }
-  }
-  return inside;
-}
-
-/**
- * Group flat Ring[] into Polygon[] by nesting depth.
- * Even depth = outer ring, odd depth = hole of its immediate parent.
- * Islands inside holes (e.g. '@') therefore become their own polygons.
- * Degenerate polygons that fail normalize() are skipped.
- */
-function groupRingsToPolygons(rings: Ring[], layer: string): Polygon[] {
-  if (rings.length === 0) return [];
-
-  const items = rings
-    .map((r) => ({ ring: r, absArea: Math.abs(signedArea(r)) }))
-    .sort((a, b) => b.absArea - a.absArea); // largest first: containers precede contents
-
-  // parent = smallest-area earlier ring that contains this ring's representative point
-  const depth: number[] = new Array(items.length).fill(0);
-  const parent: number[] = new Array(items.length).fill(-1);
-  for (let i = 0; i < items.length; i++) {
-    const pt = items[i].ring[0];
-    for (let j = i - 1; j >= 0; j--) {
-      if (pointInRing(pt.x, pt.y, items[j].ring)) {
-        parent[i] = j;
-        depth[i] = depth[j] + 1;
-        break;
-      }
-    }
-  }
-
-  const polys: Polygon[] = [];
-  for (let i = 0; i < items.length; i++) {
-    if (depth[i] % 2 !== 0) continue;
-    const holes: Ring[] = [];
-    for (let k = 0; k < items.length; k++) {
-      if (parent[k] === i && depth[k] % 2 === 1) holes.push(items[k].ring);
-    }
-    try {
-      // normalize() enforces CCW outer / CW holes, deduplicates, removes collinear points.
-      polys.push(normalize({ id: newId(), outer: items[i].ring, holes, layer }));
-    } catch {
-      // Degenerate glyph ring: skip it rather than abort the whole string.
-    }
-  }
-
-  return polys;
 }

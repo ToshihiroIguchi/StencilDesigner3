@@ -43,17 +43,27 @@ function clipperResultToPolygons(solution: ClipperPath[], layer: string): Polygo
     }
   }
 
-  const polys: Polygon[] = [];
-  for (const outer of outerPaths) {
-    const ring = fromClipperPath(outer);
-    const holes: Ring[] = [];
-    for (const hole of holePaths) {
-      const testPt = hole[0];
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      if ((ClipperLib as any).Clipper.PointInPolygon({ X: testPt.X, Y: testPt.Y }, outer) !== 0) {
-        holes.push(fromClipperPath(hole));
-      }
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const C = ClipperLib as any;
+  // Each hole belongs to the smallest outer that contains it. An island sitting in a
+  // hole (the inner square of a glyph like '回') is itself inside the larger outer,
+  // and must not hand its own hole to that outer as well.
+  const outerAreas = outerPaths.map((path) => C.Clipper.Area(path) as number);
+  const holesOf: Ring[][] = outerPaths.map(() => []);
+  for (const hole of holePaths) {
+    const testPt = hole[0];
+    let owner = -1;
+    for (let k = 0; k < outerPaths.length; k++) {
+      if (owner >= 0 && outerAreas[k] >= outerAreas[owner]) continue;
+      if (C.Clipper.PointInPolygon({ X: testPt.X, Y: testPt.Y }, outerPaths[k]) !== 0) owner = k;
     }
+    if (owner >= 0) holesOf[owner].push(fromClipperPath(hole));
+  }
+
+  const polys: Polygon[] = [];
+  for (let k = 0; k < outerPaths.length; k++) {
+    const ring = fromClipperPath(outerPaths[k]);
+    const holes = holesOf[k];
     try {
       polys.push(normalize({ id: newId(), outer: ring, holes, layer }));
     } catch {
@@ -99,6 +109,22 @@ export function union(polygons: Polygon[]): Polygon[] {
     C.PolyFillType.pftNonZero
   );
 
+  return clipperResultToPolygons(solution, layer);
+}
+
+/**
+ * Resolve a set of closed contours into polygons using the non-zero winding rule.
+ * Contours of opposite orientation cut holes; overlapping contours of the same
+ * orientation merge. This is how font outlines are meant to be filled.
+ */
+export function unionRings(rings: Ring[], layer: string): Polygon[] {
+  if (rings.length === 0) return [];
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const C = ClipperLib as any;
+  const cpr = new C.Clipper();
+  cpr.AddPaths(rings.map(toClipperPath), C.PolyType.ptSubject, true);
+  const solution: ClipperPath[] = [];
+  cpr.Execute(C.ClipType.ctUnion, solution, C.PolyFillType.pftNonZero, C.PolyFillType.pftNonZero);
   return clipperResultToPolygons(solution, layer);
 }
 

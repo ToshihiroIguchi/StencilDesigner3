@@ -3,6 +3,7 @@ import type { Polygon, Layer } from '../../src/types';
 import { runDrc, DEFAULT_DRC_CONFIG } from '../../src/core/drc';
 import { circleToPolygon } from '../../src/core/geometry';
 import { roundAllCorners } from '../../src/core/fillet';
+import { normalize } from '../../src/normalize';
 
 const apertureLayer: Layer = {
   name: '0', color: '#4a9eff', linetype: 'CONTINUOUS', lineweight: -1,
@@ -78,11 +79,12 @@ describe('DRC spacing check', () => {
     expect(spacingWarnings[0].shapeId2).toBeDefined();
   });
 
-  it('error when shapes overlap', () => {
+  it('warns to union shapes that overlap', () => {
     const errors = runDrc([rect(0, 0, 200, 200, 'a'), rect(100, 100, 300, 300, 'b')], [apertureLayer], cfg);
     const overlapErrors = errors.filter((e) => e.message.includes('overlap'));
     expect(overlapErrors.length).toBeGreaterThan(0);
-    expect(overlapErrors[0].severity).toBe('error');
+    expect(overlapErrors[0].severity).toBe('warning');
+    expect(overlapErrors[0].message).toContain('union');
   });
 
   it('no false overlap for L-shape with rectangle in concave area', () => {
@@ -98,6 +100,76 @@ describe('DRC spacing check', () => {
     const errors = runDrc([rect(0, 0, 200, 200, 'a'), rect(300, 0, 500, 200, 'b')], [apertureLayer], cfg);
     const spacingErrors = errors.filter((e) => e.message.includes('Spacing'));
     expect(spacingErrors[0].loc).toBeDefined();
+  });
+});
+
+describe('DRC emulsion inside one shape', () => {
+  it('a narrow notch is reported as spacing, not as aperture', () => {
+    // 1000x1000 opening with a 100µm wide, 800µm deep notch of emulsion cut from the top.
+    const notched: Polygon = {
+      id: 'u', layer: '0', holes: [],
+      outer: [
+        { x: 0, y: 0 }, { x: 450, y: 0 }, { x: 450, y: 800 }, { x: 550, y: 800 },
+        { x: 550, y: 0 }, { x: 1000, y: 0 }, { x: 1000, y: 1000 }, { x: 0, y: 1000 },
+      ],
+    };
+    const errors = runDrc([normalize(notched)], [apertureLayer], cfg);
+    expect(errors.filter((e) => e.message.includes('Aperture'))).toHaveLength(0);
+    const spacing = errors.filter((e) => e.message.startsWith('Spacing'));
+    expect(spacing).toHaveLength(1);
+    expect(spacing[0].severity).toBe('warning');
+    expect(spacing[0].shapeId).toBe('u');
+  });
+
+  it('a thin emulsion line held in a hole is reported as spacing', () => {
+    const lined: Polygon = {
+      id: 'h', layer: '0',
+      outer: [{ x: 0, y: 0 }, { x: 1000, y: 0 }, { x: 1000, y: 1000 }, { x: 0, y: 1000 }],
+      holes: [[{ x: 450, y: 300 }, { x: 450, y: 700 }, { x: 550, y: 700 }, { x: 550, y: 300 }]],
+    };
+    const errors = runDrc([normalize(lined)], [apertureLayer], cfg);
+    expect(errors.filter((e) => e.message.includes('Aperture'))).toHaveLength(0);
+    expect(errors.filter((e) => e.message.startsWith('Spacing'))).toHaveLength(1);
+  });
+
+  it('a few-µm step in the outline is not a narrow passage', () => {
+    // Merged font contours leave jogs like this one: a 7µm step on the top edge.
+    const stepped: Polygon = {
+      id: 's', layer: '0', holes: [],
+      outer: [
+        { x: 0, y: 0 }, { x: 500, y: 0 }, { x: 500, y: 7 }, { x: 1000, y: 7 },
+        { x: 1000, y: 1000 }, { x: 0, y: 1000 },
+      ],
+    };
+    const errors = runDrc([normalize(stepped)], [apertureLayer], cfg);
+    expect(errors).toHaveLength(0);
+  });
+
+  it('an acute emulsion wedge is still measured', () => {
+    // A 30° notch, 600µm deep, cut into the top edge; it narrows below 150µm near its tip.
+    const wedge: Polygon = {
+      id: 'w', layer: '0', holes: [],
+      outer: [
+        { x: 0, y: 0 }, { x: 420, y: 0 }, { x: 500, y: 600 }, { x: 501, y: 600 },
+        { x: 580, y: 0 }, { x: 1000, y: 0 }, { x: 1000, y: 1000 }, { x: 0, y: 1000 },
+      ],
+    };
+    const errors = runDrc([normalize(wedge)], [apertureLayer], cfg);
+    expect(errors.filter((e) => e.message.includes('Aperture'))).toHaveLength(0);
+    const spacing = errors.filter((e) => e.message.startsWith('Spacing'));
+    expect(spacing).toHaveLength(1);
+    // The marker sits at the narrow spot near the tip, not halfway along the edges.
+    expect(spacing[0].loc!.y).toBeGreaterThan(400);
+  });
+
+  it('a narrow opening beside a hole is still an aperture error', () => {
+    const ring: Polygon = {
+      id: 'f', layer: '0',
+      outer: [{ x: 0, y: 0 }, { x: 1000, y: 0 }, { x: 1000, y: 1000 }, { x: 0, y: 1000 }],
+      holes: [[{ x: 100, y: 300 }, { x: 100, y: 700 }, { x: 700, y: 700 }, { x: 700, y: 300 }]],
+    };
+    const errors = runDrc([normalize(ring)], [apertureLayer], cfg);
+    expect(errors.filter((e) => e.message.includes('Aperture'))).toHaveLength(1);
   });
 });
 
