@@ -92,7 +92,7 @@ function fitRun(pts: ReadonlyArray<{ x: number; y: number }>, i: number, len: nu
  */
 export function ringToArcVertices(ring: Ring): ArcVertex[] {
   const n = ring.length;
-  const pts = ring.map((p) => ({ x: p.x, y: -p.y }));
+  let pts = ring.map((p) => ({ x: p.x, y: -p.y }));
   const out: ArcVertex[] = [];
   const emitArc = (start: number, len: number, fit: RunFit): void => {
     const pieces = Math.min(len, Math.max(1, Math.ceil(Math.abs(fit.sweep) / Math.PI - 1e-9)));
@@ -123,7 +123,8 @@ export function ringToArcVertices(ring: Ring): ArcVertex[] {
       if (!inside) { first = v; break; }
     }
   }
-  if (first !== 0) pts.push(...pts.splice(0, first));
+  // Array literal spread, not call-argument spread: long rings would overflow the call stack.
+  if (first !== 0) pts = [...pts.slice(first), ...pts.slice(0, first)];
 
   let i = 0;
   while (i < n) {
