@@ -206,9 +206,13 @@ export async function importProjectFile(
     const baseName = file.name.replace(/\.(sd3|stencil|json)$/i, '');
     const meta = await createDoc(uniqueDocName(docs, baseName));
     let droppedShapes = 0;
+    let droppedDimensions = 0;
+    let droppedAnnotations = 0;
     try {
       const migrated = migrateStateWithStats(raw as Partial<AppState>);
       droppedShapes = migrated.droppedShapes;
+      droppedDimensions = migrated.droppedDimensions;
+      droppedAnnotations = migrated.droppedAnnotations;
       // writeDoc leaves the global dirty flag alone, so openDoc still saves the outgoing document's edits.
       await writeDoc(meta.id, migrated.state);
       await openDoc(meta.id);
@@ -216,10 +220,14 @@ export async function importProjectFile(
       await deleteDoc(meta.id).catch(() => undefined);
       throw err;
     }
-    if (droppedShapes > 0) {
+    const lost: string[] = [];
+    if (droppedShapes > 0) lost.push(`${droppedShapes} shape(s)`);
+    if (droppedDimensions > 0) lost.push(`${droppedDimensions} dimension(s)`);
+    if (droppedAnnotations > 0) lost.push(`${droppedAnnotations} annotation(s)`);
+    if (lost.length > 0) {
       await showMessageModal({
         title: 'Import Project',
-        message: `${droppedShapes} shape(s) in the file were damaged or degenerate and could not be imported.`,
+        message: `${lost.join(', ')} in the file were damaged or degenerate and could not be imported.`,
       });
     }
   } catch (e) {

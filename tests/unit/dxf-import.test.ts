@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { importDxf } from '../../src/dxf/importer';
+import { importDxf, resolveUnitScale } from '../../src/dxf/importer';
 
 // Minimal DXF wrapper — AC1015, no layers table needed for these tests
 function wrapEntities(entities: string): string {
@@ -422,5 +422,80 @@ describe('importDxf - hidden count', () => {
     const hiddenPoint = '0\nPOINT\n8\n0\n60\n1\n10\n1\n20\n1';
     const r = await importDxf(wrapEntities([hiddenLine, hiddenPoint].join('\n')));
     expect(r.hiddenCount).toBe(2);
+  });
+});
+
+describe('importDxf - OCS extrusion for 3D polylines, CIRCLE, INSERT', () => {
+  it('3D POLYLINE with extrusion z=-1 is not mirrored', async () => {
+    const v = (x: number, y: number) => `0\nVERTEX\n8\n0\n10\n${x}\n20\n${y}\n30\n0\n70\n32`;
+    const poly = ['0\nPOLYLINE\n8\n0\n66\n1\n70\n9\n210\n0\n220\n0\n230\n-1',
+      v(0, 0), v(10, 0), v(10, 10), '0\nSEQEND\n8\n0'].join('\n');
+    const r = await importDxf(wrapEntities(poly));
+    expect(r.polygons).toHaveLength(1);
+    const b = bounds(r.polygons[0]);
+    expect(b.x0 + 0).toBeCloseTo(0); expect(b.x1).toBe(10000);
+  });
+
+  it('2D POLYLINE with extrusion z=-1 is mirrored', async () => {
+    const v = (x: number, y: number) => `0\nVERTEX\n8\n0\n10\n${x}\n20\n${y}\n30\n0`;
+    const poly = ['0\nPOLYLINE\n8\n0\n66\n1\n70\n1\n210\n0\n220\n0\n230\n-1',
+      v(0, 0), v(10, 0), v(10, 10), '0\nSEQEND\n8\n0'].join('\n');
+    const r = await importDxf(wrapEntities(poly));
+    const b = bounds(r.polygons[0]);
+    expect(b.x0).toBe(-10000); expect(b.x1 + 0).toBeCloseTo(0);
+  });
+
+  it('CIRCLE with extrusion z=-1 is mirrored in x', async () => {
+    const c = '0\nCIRCLE\n8\n0\n10\n10\n20\n0\n40\n2\n210\n0\n220\n0\n230\n-1';
+    const r = await importDxf(wrapEntities(c));
+    expect(r.polygons).toHaveLength(1);
+    const b = bounds(r.polygons[0]);
+    expect((b.x0 + b.x1) / 2).toBeCloseTo(-10000, -1);
+  });
+
+  it('CIRCLE without extrusion keeps its position', async () => {
+    const r = await importDxf(wrapEntities('0\nCIRCLE\n8\n0\n10\n10\n20\n0\n40\n2'));
+    const b = bounds(r.polygons[0]);
+    expect((b.x0 + b.x1) / 2).toBeCloseTo(10000, -1);
+  });
+
+  it('INSERT with extrusion z=-1 places the block mirrored in x', async () => {
+    const blocks = '0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n8\n0\n2\nB\n70\n0\n10\n0\n20\n0\n30\n0\n'
+      + '0\nLWPOLYLINE\n8\n0\n70\n1\n90\n3\n10\n0\n20\n0\n10\n4\n20\n0\n10\n4\n20\n4\n0\nENDBLK\n8\n0\n0\nENDSEC';
+    const ins = '0\nINSERT\n8\n0\n2\nB\n10\n10\n20\n0\n30\n0\n210\n0\n220\n0\n230\n-1';
+    const dxf = ['0\nSECTION\n2\nHEADER\n0\nENDSEC', blocks, '0\nSECTION\n2\nENTITIES', ins, '0\nENDSEC', '0\nEOF'].join('\n');
+    const r = await importDxf(dxf);
+    expect(r.polygons).toHaveLength(1);
+    const b = bounds(r.polygons[0]);
+    expect(b.x0).toBe(-14000); expect(b.x1).toBe(-10000);
+  });
+});
+
+describe('importDxf - extended units', () => {
+  const sq = lwpoly([{ x: 0, y: 0 }, { x: 1, y: 0 }, { x: 1, y: 1 }, { x: 0, y: 1 }]);
+
+  it('maps US survey feet as a declared unit', async () => {
+    const r = await importDxf(withHeader('9\n$INSUNITS\n70\n21', sq));
+    expect(r.unitAssumed).toBe(false);
+    expect(r.scale).toBeCloseTo(304800.6096, 3);
+  });
+
+  it('maps angstrom and astronomical units as declared', () => {
+    for (const code of [11, 17, 18, 19, 20]) expect(resolveUnitScale(code).assumed).toBe(false);
+    expect(resolveUnitScale(11).scale).toBe(0.0001);
+  });
+
+  it('distinguishes an unsupported code from a missing one', async () => {
+    const bad = await importDxf(withHeader('9\n$INSUNITS\n70\n99', sq));
+    expect(bad.unitAssumed).toBe(true);
+    expect(bad.unitUnsupportedCode).toBe(99);
+    const none = await importDxf(withHeader('9\n$INSUNITS\n70\n0', sq));
+    expect(none.unitAssumed).toBe(true);
+    expect(none.unitUnsupportedCode).toBeUndefined();
+  });
+
+  it('an explicit scale option is not reported as assumed', async () => {
+    const r = await importDxf(wrapEntities(sq), { scale: 1000 });
+    expect(r.unitAssumed).toBe(false);
   });
 });

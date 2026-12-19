@@ -401,6 +401,7 @@ export function convertDwgDatabase(db: DwgDatabase, options: BuildImportOptions 
     ...options, unitName, scale, referencePaths, annotations,
     ignoredCounts: visibleIgnored, hiddenIgnoredCounts: hiddenIgnored, hiddenCount,
     unitAssumed: options.scale === undefined && resolved.assumed,
+    unitUnsupportedCode: resolved.unsupportedCode,
   });
 }
 

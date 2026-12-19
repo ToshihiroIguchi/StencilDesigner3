@@ -1444,9 +1444,12 @@ export class App {
           return [type, count];
         })
         .filter(([, count]) => count > 0);
-      const unitWarning = parsed.unitAssumed
-        ? `The file does not declare its units; assumed ${detectedUnit}. Check the unit setting.`
-        : '';
+      let unitWarning = '';
+      if (parsed.unitAssumed && (!unitSelect || unitSelect.value === 'auto')) {
+        unitWarning = parsed.unitUnsupportedCode !== undefined
+          ? `The file's unit code ${parsed.unitUnsupportedCode} is not supported; assumed ${detectedUnit}. Check the unit setting.`
+          : `The file does not declare its units; assumed ${detectedUnit}. Check the unit setting.`;
+      }
       const ignoredText = ignored.length > 0
         ? 'Ignored: ' + ignored.map(([t, c]) => `${c} ${formatIgnoredType(t)}`).join(', ')
         : '';
@@ -1511,6 +1514,7 @@ export class App {
     refsInput.addEventListener('change', refresh);
     hiddenInput.addEventListener('change', applyGapTolerance);
     unitSelect?.addEventListener('change', applyGapTolerance);
+    unitSelect?.addEventListener('change', refresh);
     refresh();
 
     modal.style.display = '';
@@ -1520,6 +1524,7 @@ export class App {
         closed = true;
         modal.style.display = 'none';
         unitSelect?.removeEventListener('change', applyGapTolerance);
+        unitSelect?.removeEventListener('change', refresh);
         gapInput.removeEventListener('change', applyGapTolerance);
         refsInput.removeEventListener('change', refresh);
         hiddenInput.removeEventListener('change', applyGapTolerance);

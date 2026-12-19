@@ -22,7 +22,7 @@ import {
   ellipsePointsMm,
   type Pt,
 } from '../core/curve-approx';
-import { type Mat, identity, multiply, apply } from '../dwg/blocks';
+import { type Mat, identity, multiply, apply, OCS_MIRROR_X } from '../dwg/blocks';
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 import * as ClipperLib from 'clipper-lib';
 
@@ -59,6 +59,8 @@ export interface ImportResult {
   hiddenCount?: number;
   /** True when the file declares no usable unit and the unit was guessed. */
   unitAssumed?: boolean;
+  /** Set with unitAssumed when the file declares a unit code that is not supported. */
+  unitUnsupportedCode?: number;
 }
 
 export interface ImportSource {
@@ -86,7 +88,7 @@ export { mmToUm };
 export function resolveUnitScale(
   insunits: number | undefined,
   measurement?: number,
-): { scale: number; unitName: string; assumed: boolean } {
+): { scale: number; unitName: string; assumed: boolean; unsupportedCode?: number } {
   switch (insunits) {
     case 1:  return { scale: 25400, unitName: 'in', assumed: false };
     case 2:  return { scale: 304800, unitName: 'ft', assumed: false };
@@ -103,10 +105,50 @@ export function resolveUnitScale(
     case 14: return { scale: 100000, unitName: 'dm', assumed: false };
     case 15: return { scale: 10000000, unitName: 'dam', assumed: false };
     case 16: return { scale: 100000000, unitName: 'hm', assumed: false };
-    default:
-      if (measurement === 0) return { scale: 25400, unitName: 'in', assumed: true };
-      return { scale: 1000, unitName: 'mm', assumed: true }; // Screen printing default is mm
+    case 11: return { scale: 0.0001, unitName: 'Å', assumed: false };
+    case 17: return { scale: 1e15, unitName: 'Gm', assumed: false };
+    case 18: return { scale: 1.495978707e17, unitName: 'AU', assumed: false };
+    case 19: return { scale: 9.4607304725808e21, unitName: 'ly', assumed: false };
+    case 20: return { scale: 3.0856775814913673e22, unitName: 'pc', assumed: false };
+    case 21: return { scale: 1200e6 / 3937, unitName: 'ft (US survey)', assumed: false };
+    default: {
+      // 0 and a missing variable mean "unitless"; any other code is declared but unknown.
+      const unsupportedCode = insunits !== undefined && insunits !== 0 ? insunits : undefined;
+      if (measurement === 0) return { scale: 25400, unitName: 'in', assumed: true, unsupportedCode };
+      return { scale: 1000, unitName: 'mm', assumed: true, unsupportedCode }; // Screen printing default is mm
+    }
   }
+}
+
+/**
+ * dxf-parser ignores the extrusion direction (210/220/230) of some entities. Wraps the
+ * handlers of those so the direction is read from the raw groups and stored as
+ * extrusionDirectionX/Y/Z on the entity.
+ */
+function captureExtrusion(parser: object, entityName: string): void {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const handlers = (parser as any)._entityHandlers as Record<string, any>; // dxf-parser internals
+  const orig = handlers[entityName];
+  if (!orig) return;
+  handlers[entityName] = {
+    ForEntityName: entityName,
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    parseEntity(scanner: any, curr: any) {
+      const start: number = scanner._pointer;
+      const entity = orig.parseEntity(scanner, curr);
+      const data: unknown = scanner._data;
+      // If dxf-parser's internals change, keep the entity as parsed rather than failing the import.
+      if (typeof start !== 'number' || !Array.isArray(data) || !entity) return entity;
+      for (let i = start; i + 1 < data.length; i += 2) {
+        const code = parseInt(data[i]);
+        if (code === 0) break;
+        const key = code === 210 ? 'extrusionDirectionX' : code === 220 ? 'extrusionDirectionY'
+          : code === 230 ? 'extrusionDirectionZ' : undefined;
+        if (key && entity[key] === undefined) entity[key] = parseFloat(data[i + 1]);
+      }
+      return entity;
+    },
+  };
 }
 
 /** True when the extrusion Z is negative, i.e. the OCS x axis is mirrored. */
@@ -266,7 +308,9 @@ export function flattenDxfEntities(
             const dy = lx * sin + ly * cos;
             const offset: Mat = { a: 1, b: 0, c: 0, d: 1, e: dx, f: dy };
             const cellM = multiply(offset, baseM);
-            recurse(block.entities ?? [], multiply(matrix, cellM), nextVisited, depth + 1, insLayer, referenceOnly, hidden);
+            // OCS with extrusion z<0: the insertion and block contents are mirrored in x.
+            const placedM = ocsMirrored(ent.extrusionDirection?.z) ? multiply(OCS_MIRROR_X, cellM) : cellM;
+            recurse(block.entities ?? [], multiply(matrix, placedM), nextVisited, depth + 1, insLayer, referenceOnly, hidden);
           }
         }
       } else {
@@ -672,6 +716,7 @@ export interface BuildImportOptions {
   hiddenIgnoredCounts?: Record<string, number>;
   hiddenCount?: number;
   unitAssumed?: boolean;
+  unitUnsupportedCode?: number;
   includeHidden?: boolean;
 }
 
@@ -942,6 +987,7 @@ export function buildImportResult(
     annotations: annotations.length > 0 ? annotations : undefined,
     hiddenCount: options.hiddenCount ?? 0,
     unitAssumed: options.unitAssumed,
+    unitUnsupportedCode: options.unitAssumed ? options.unitUnsupportedCode : undefined,
     // Needed to rebuild with another gap tolerance or with the hidden objects.
     source: allSegments.length > 0 || options.hiddenCount
       ? { segments: allSegments, closedRings: allClosedRings, rawLayers, options }
@@ -961,6 +1007,8 @@ export async function importDxf(dxfText: string, options: BuildImportOptions = {
   const DxfParser = await import('dxf-parser');
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const parser = new (DxfParser as any).default();
+  captureExtrusion(parser, 'CIRCLE');
+  captureExtrusion(parser, 'TEXT');
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   let dxf: any;
   try {
@@ -972,7 +1020,7 @@ export async function importDxf(dxfText: string, options: BuildImportOptions = {
   // Resolve units from $INSUNITS header
   const insunits = typeof dxf?.header?.$INSUNITS === 'number' ? dxf.header.$INSUNITS : undefined;
   const measurement = typeof dxf?.header?.$MEASUREMENT === 'number' ? dxf.header.$MEASUREMENT : undefined;
-  const { scale, unitName, assumed: unitAssumed } = resolveUnitScale(insunits, measurement);
+  const { scale, unitName, assumed: unitAssumed, unsupportedCode: unitUnsupportedCode } = resolveUnitScale(insunits, measurement);
 
   const blockMap: Record<string, any> = dxf?.blocks ?? {};
   const rawEntities: DxfEntity[] = dxf?.entities ?? [];
@@ -1018,7 +1066,8 @@ export async function importDxf(dxfText: string, options: BuildImportOptions = {
       }
 
       case 'CIRCLE': {
-        const pts = arcPointsMm(ent.center.x, ent.center.y, ent.radius, 0, 360, true);
+        const cx = ocsMirrored(ent.extrusionDirectionZ) ? -ent.center.x : ent.center.x;
+        const pts = arcPointsMm(cx, ent.center.y, ent.radius, 0, 360, true);
         const verts = toScreenVertices(matrix, pts.slice(0, -1), scale);
         closedRings.push({ ring: verts, layer: lyrName });
         break;
@@ -1027,7 +1076,11 @@ export async function importDxf(dxfText: string, options: BuildImportOptions = {
       case 'LWPOLYLINE':
       case 'POLYLINE': {
         const isClosed = !!(ent.shape || ent.closed);
-        const mirrored = ocsMirrored(ent.type === 'POLYLINE' ? ent.extrusionDirection?.z : ent.extrusionDirectionZ);
+        // 3D polylines and meshes have WCS vertices, so only 2D polylines are mirrored.
+        const wcsVertices = ent.type === 'POLYLINE'
+          && (ent.is3dPolyline || ent.is3dPolygonMesh || ent.isPolyfaceMesh);
+        const mirrored = !wcsVertices
+          && ocsMirrored(ent.type === 'POLYLINE' ? ent.extrusionDirection?.z : ent.extrusionDirectionZ);
         const srcVerts: Array<{ x: number; y: number; bulge?: number }> = mirrored
           ? (ent.vertices ?? []).map((v: { x: number; y: number; bulge?: number }) => ({
             x: -v.x, y: v.y, bulge: v.bulge === undefined ? undefined : -v.bulge,
@@ -1109,6 +1162,7 @@ export async function importDxf(dxfText: string, options: BuildImportOptions = {
         if (ent.type === 'TEXT' && (Number(ent.halign) || Number(ent.valign)) && ent.endPoint) {
           posSrc = ent.endPoint;
         }
+        if (ent.type === 'TEXT' && ocsMirrored(ent.extrusionDirectionZ)) posSrc = { ...posSrc, x: -posSrc.x };
         if (ent.rotation) console.warn('DXF text rotation is ignored on import:', ent.rotation);
         const rawText: string | undefined = ent.text;
         if (!posSrc || typeof rawText !== 'string') {
@@ -1168,6 +1222,7 @@ export async function importDxf(dxfText: string, options: BuildImportOptions = {
   return buildImportResult(segments, closedRings, rawLayers, {
     ...options, unitName, scale, referencePaths, annotations,
     ignoredCounts: visibleIgnored, hiddenIgnoredCounts: hiddenIgnored, hiddenCount,
-    unitAssumed,
+    unitAssumed: options.scale === undefined && unitAssumed,
+    unitUnsupportedCode,
   });
 }
