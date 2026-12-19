@@ -1,5 +1,5 @@
 import { dedupePoints } from '../core/reference';
-import type { AppState, Dimension, DimensionAnchor, Point, ReferenceLine } from '../types';
+import type { AppState, Dimension, DimensionAnchor, Point, Polygon, ReferenceLine, Vertex } from '../types';
 import { createDefaultState, defaultLayers, REGMARK_LAYER, DIMENSIONS_LAYER, newId } from '../types';
 import { vertex } from '../core/vertex';
 import { normalizeAllWithStats } from '../normalize';
@@ -247,36 +247,38 @@ function sanitizeReferences(raw: unknown): ReferenceLine[] {
 /** Newest schema this build can read. */
 export const CURRENT_SCHEMA_VERSION = 8;
 
-function cleanRing(raw: unknown): Array<{ x: number; y: number; id?: string }> {
+function cleanRing(raw: unknown): Vertex[] {
   if (!Array.isArray(raw)) return [];
-  const out: Array<{ x: number; y: number; id?: string }> = [];
+  const out: Vertex[] = [];
   for (const p of raw as Array<{ x?: unknown; y?: unknown; id?: unknown } | null>) {
     if (!p || typeof p.x !== 'number' || typeof p.y !== 'number') continue;
     if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) continue;
-    const pt: { x: number; y: number; id?: string } = { x: Math.round(p.x), y: Math.round(p.y) };
-    if (typeof p.id === 'string' && p.id) pt.id = p.id;
-    out.push(pt);
+    out.push(vertex(p.x, p.y, typeof p.id === 'string' && p.id ? p.id : undefined));
   }
   return out;
 }
 
 /**
  * Imported files are untrusted: repairs shape structure (missing holes, non-finite or fractional
- * coordinates) so that normalization does not have to throw. Shapes without a usable outline are dropped.
+ * coordinates, missing or duplicate ids) so that normalization does not have to throw.
+ * Shapes without a usable outline are dropped and counted.
  */
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-function sanitizeShapes(raw: unknown): any[] {
-  if (!Array.isArray(raw)) return [];
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const out: any[] = [];
+function sanitizeShapes(raw: unknown): { shapes: Polygon[]; dropped: number } {
+  if (!Array.isArray(raw)) return { shapes: [], dropped: 0 };
+  const shapes: Polygon[] = [];
+  const seenIds = new Set<string>();
+  let dropped = 0;
   for (const shape of raw as Array<Record<string, unknown> | null>) {
-    if (!shape || typeof shape !== 'object') continue;
+    if (!shape || typeof shape !== 'object') { dropped++; continue; }
     const outer = cleanRing(shape.outer);
-    if (outer.length < 3) continue;
+    if (outer.length < 3) { dropped++; continue; }
     const holes = Array.isArray(shape.holes) ? (shape.holes as unknown[]).map(cleanRing) : [];
-    out.push({ ...shape, outer, holes });
+    let id = typeof shape.id === 'string' && shape.id ? shape.id : newId();
+    if (seenIds.has(id)) id = newId();
+    seenIds.add(id);
+    shapes.push({ ...(shape as unknown as Polygon), id, outer, holes });
   }
-  return out;
+  return { shapes, dropped };
 }
 
 function roundPoint(p: unknown): Point | undefined {
@@ -286,46 +288,61 @@ function roundPoint(p: unknown): Point | undefined {
   return { x: Math.round(q.x), y: Math.round(q.y) };
 }
 
-function roundAnchor(a: DimensionAnchor): DimensionAnchor {
-  if (a.kind === 'free') return { ...a, point: roundPoint(a.point) ?? { x: 0, y: 0 } };
-  return { ...a, cachedPoint: roundPoint(a.cachedPoint) ?? { x: 0, y: 0 } };
+/** Returns undefined when the anchor has no usable point (the dimension cannot be placed). */
+function roundAnchor(a: DimensionAnchor): DimensionAnchor | undefined {
+  if (a.kind === 'free') {
+    const point = roundPoint(a.point);
+    return point ? { ...a, point } : undefined;
+  }
+  const cachedPoint = roundPoint(a.cachedPoint);
+  return cachedPoint ? { ...a, cachedPoint } : undefined;
 }
 
-function sanitizeDimensions(raw: unknown): Dimension[] {
-  if (!Array.isArray(raw)) return [];
-  return (raw as Dimension[])
-    .filter((d) => d && typeof d === 'object' && d.anchor1 && d.anchor2)
-    .map((d) => ({
-      ...d,
-      anchor1: roundAnchor(d.anchor1),
-      anchor2: roundAnchor(d.anchor2),
-      offset: Number.isFinite(d.offset) ? Math.round(d.offset) : 0,
-    }));
+function sanitizeDimensions(raw: unknown): { dimensions: Dimension[]; dropped: number } {
+  if (!Array.isArray(raw)) return { dimensions: [], dropped: 0 };
+  const dimensions: Dimension[] = [];
+  let dropped = 0;
+  for (const d of raw as Dimension[]) {
+    if (!d || typeof d !== 'object') continue;
+    const anchor1 = d.anchor1 ? roundAnchor(d.anchor1) : undefined;
+    const anchor2 = d.anchor2 ? roundAnchor(d.anchor2) : undefined;
+    if (!anchor1 || !anchor2) { dropped++; continue; }
+    dimensions.push({ ...d, anchor1, anchor2, offset: Number.isFinite(d.offset) ? Math.round(d.offset) : 0 });
+  }
+  return { dimensions, dropped };
 }
 
-function sanitizeAnnotations(raw: unknown): AppState['annotations'] {
-  if (!Array.isArray(raw)) return [];
-  return (raw as AppState['annotations']).filter((a) => a && typeof a === 'object').map((a) => ({
-    ...a,
-    origin: roundPoint(a.origin) ?? { x: 0, y: 0 },
-    heightUm: Number.isFinite(a.heightUm) ? Math.round(a.heightUm) : 5000,
-  }));
+function sanitizeAnnotations(raw: unknown): { annotations: AppState['annotations']; dropped: number } {
+  if (!Array.isArray(raw)) return { annotations: [], dropped: 0 };
+  const annotations: AppState['annotations'] = [];
+  let dropped = 0;
+  for (const a of raw as AppState['annotations']) {
+    if (!a || typeof a !== 'object') continue;
+    const origin = roundPoint(a.origin);
+    if (!origin) { dropped++; continue; }
+    annotations.push({ ...a, origin, heightUm: Number.isFinite(a.heightUm) ? Math.round(a.heightUm) : 5000 });
+  }
+  return { annotations, dropped };
 }
 
 export interface MigrationResult {
   state: AppState;
   /** Shapes that could not be repaired or normalized and are missing from the state. */
   droppedShapes: number;
+  /** Dimensions whose anchor points were unusable and are missing from the state. */
+  droppedDimensions: number;
+  /** Annotations with an unusable origin that are missing from the state. */
+  droppedAnnotations: number;
 }
 
 /** Brings a stored or imported document up to the current schema and repairs it. */
 export function migrateStateWithStats(s: Partial<AppState>): MigrationResult {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const v = (s as any).schemaVersion ?? 1;
-  const rawShapeCount = Array.isArray(s.shapes) ? s.shapes.length : 0;
+  const sanitizedShapes = sanitizeShapes(s.shapes);
   let state: Partial<AppState> = {
     ...s,
-    shapes: sanitizeShapes(s.shapes),
+    shapes: sanitizedShapes.shapes,
     layers: Array.isArray(s.layers) ? s.layers : defaultLayers(),
   };
 
@@ -409,12 +426,14 @@ export function migrateStateWithStats(s: Partial<AppState>): MigrationResult {
     state = { ...state, schemaVersion: 8 };
   }
 
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const sanitizedDims = sanitizeDimensions((state as any).dimensions);
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const sanitizedAnns = sanitizeAnnotations((state as any).annotations);
   const finalState = {
     ...(state as AppState),
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    dimensions: sanitizeDimensions((state as any).dimensions),
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    annotations: sanitizeAnnotations((state as any).annotations),
+    dimensions: sanitizedDims.dimensions,
+    annotations: sanitizedAnns.annotations,
     references: sanitizeReferences(state.references),
     showReferences: state.showReferences ?? true,
   };
@@ -449,7 +468,13 @@ export function migrateStateWithStats(s: Partial<AppState>): MigrationResult {
   finalState.annotations = (finalState.annotations as any[]).map(fixLayer) as typeof finalState.annotations;
 
   finalState.references = finalState.references.map(fixLayer);
-  finalState.shapes = normalizeAllWithStats(finalState.shapes).polygons;
+  const normalized = normalizeAllWithStats(finalState.shapes);
+  finalState.shapes = normalized.polygons;
 
-  return { state: finalState, droppedShapes: Math.max(0, rawShapeCount - finalState.shapes.length) };
+  return {
+    state: finalState,
+    droppedShapes: sanitizedShapes.dropped + normalized.droppedCount,
+    droppedDimensions: sanitizedDims.dropped,
+    droppedAnnotations: sanitizedAnns.dropped,
+  };
 }

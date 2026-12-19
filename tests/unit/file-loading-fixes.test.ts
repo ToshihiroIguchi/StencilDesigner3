@@ -95,6 +95,49 @@ describe('document sanitizing', () => {
     expect(Number.isInteger(state.annotations[0].heightUm)).toBe(true);
   });
 
+  it('assigns missing ids and makes shape ids unique', async () => {
+    const { migrateStateWithStats } = await import('../../src/state/docStore');
+    const { createDefaultState } = await import('../../src/types');
+    const { state } = migrateStateWithStats({
+      ...createDefaultState(),
+      shapes: [
+        { id: 'a', layer: '0', outer: sq(0, 0, 1000), holes: [] },
+        { id: 'a', layer: '0', outer: sq(5000, 0, 1000), holes: [] },
+        { layer: '0', outer: sq(10000, 0, 1000), holes: [] },
+      ] as never,
+    });
+    const ids = state.shapes.map((s) => s.id);
+    expect(ids[0]).toBe('a');
+    expect(new Set(ids).size).toBe(3);
+    expect(ids.every((i) => typeof i === 'string' && i.length > 0)).toBe(true);
+    const vids = state.shapes.flatMap((s) => s.outer.map((v) => v.id));
+    expect(vids.every((i) => typeof i === 'string' && i.length > 0)).toBe(true);
+    expect(new Set(vids).size).toBe(vids.length);
+  });
+
+  it('drops dimensions and annotations with unusable points instead of moving them to the origin', async () => {
+    const { migrateStateWithStats } = await import('../../src/state/docStore');
+    const { createDefaultState } = await import('../../src/types');
+    const dim = (a1: unknown, a2: unknown) => ({ id: 'd', kind: 'linear-h', offset: 0, layer: 'DIMENSIONS', frozen: false, anchor1: a1, anchor2: a2 });
+    const ok = { kind: 'free', point: { x: 1, y: 2 } };
+    const r = migrateStateWithStats({
+      ...createDefaultState(),
+      dimensions: [
+        dim(ok, ok),
+        dim({ kind: 'free' }, ok),
+        dim({ kind: 'vertex', shapeId: 's', ringIndex: -1, vertexId: 'v', cachedPoint: { x: NaN, y: 0 } }, ok),
+      ] as never,
+      annotations: [
+        { id: 'n1', text: 't', origin: { x: 1, y: 2 }, heightUm: 5000, layer: 'DIMENSIONS' },
+        { id: 'n2', text: 't', heightUm: 5000, layer: 'DIMENSIONS' },
+      ] as never,
+    });
+    expect(r.state.dimensions).toHaveLength(1);
+    expect(r.droppedDimensions).toBe(2);
+    expect(r.state.annotations).toHaveLength(1);
+    expect(r.droppedAnnotations).toBe(1);
+  });
+
   it('falls back to default layers when schemaVersion >= 2 has no layers', async () => {
     const { migrateStateWithStats } = await import('../../src/state/docStore');
     const { state } = migrateStateWithStats({ schemaVersion: 8, shapes: [] } as never);
