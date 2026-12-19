@@ -96,3 +96,25 @@ test('verify PDF export with annotations, date-time, and Japanese text', async (
   await page.keyboard.press('Escape');
   await expect(page.locator('#pdf-modal')).toBeHidden();
 });
+
+test('PDF export reports a message when the exporter chunk cannot be loaded', async ({ page }) => {
+  // Simulates a redeploy or network failure: the lazily loaded exporter chunk is unavailable.
+  await page.route(/\/assets\/exporter-[^/]*\.js$/, (route) => route.abort());
+  await page.goto('/');
+  await page.waitForLoadState('networkidle');
+
+  await page.keyboard.press('r');
+  const box = await page.locator('#main-canvas').boundingBox();
+  if (!box) throw new Error('canvas not found');
+  await page.mouse.move(box.x + 200, box.y + 200);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 400, box.y + 350);
+  await page.mouse.up();
+
+  await page.click('#btn-file-menu');
+  await page.click('.file-menu-item[data-action="export-pdf"]');
+  await page.selectOption('#pdf-modal-type', 'review');
+  await page.click('#pdf-modal-ok');
+  await expect(page.locator('#message-modal-title')).toHaveText('Export PDF');
+  await expect(page.locator('#message-modal-msg')).toContainText('could not be created');
+});

@@ -44,7 +44,7 @@ function uint8ArrayToBase64(uint8: Uint8Array): string {
   const chunk = 8192;
   for (let i = 0; i < len; i += chunk) {
     const sub = uint8.subarray(i, i + chunk);
-    binary += String.fromCharCode.apply(null, sub as any);
+    binary += String.fromCharCode(...sub);
   }
   return btoa(binary);
 }

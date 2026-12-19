@@ -138,10 +138,25 @@ describe('document sanitizing', () => {
     expect(r.droppedAnnotations).toBe(1);
   });
 
-  it('falls back to default layers when schemaVersion >= 2 has no layers', async () => {
+  it('falls back to default layers when the document has no layers', async () => {
     const { migrateStateWithStats } = await import('../../src/state/docStore');
     const { state } = migrateStateWithStats({ schemaVersion: 8, shapes: [] } as never);
     expect(state.layers.some((l) => l.name === '0')).toBe(true);
+  });
+
+  it('defaults a missing or invalid display unit to mm and keeps a valid one', async () => {
+    const { migrateStateWithStats } = await import('../../src/state/docStore');
+    expect(migrateStateWithStats({ shapes: [] }).state.displayUnit).toBe('mm');
+    expect(migrateStateWithStats({ shapes: [], displayUnit: 'inch' } as never).state.displayUnit).toBe('mm');
+    expect(migrateStateWithStats({ shapes: [], displayUnit: 'um' }).state.displayUnit).toBe('um');
+  });
+
+  it('stamps the current schema version but keeps a newer stored one', async () => {
+    const { migrateStateWithStats, CURRENT_SCHEMA_VERSION } = await import('../../src/state/docStore');
+    expect(migrateStateWithStats({ shapes: [], schemaVersion: 3 }).state.schemaVersion).toBe(CURRENT_SCHEMA_VERSION);
+    expect(migrateStateWithStats({ shapes: [] }).state.schemaVersion).toBe(CURRENT_SCHEMA_VERSION);
+    expect(migrateStateWithStats({ shapes: [], schemaVersion: CURRENT_SCHEMA_VERSION + 1 }).state.schemaVersion)
+      .toBe(CURRENT_SCHEMA_VERSION + 1);
   });
 
   it('reports dropped shapes after a project import', async () => {

@@ -25,7 +25,7 @@ import {
 } from '../state/commands';
 import { loadPrefs, savePrefs } from '../state/autosave';
 import {
-  listDocs, loadDocWithStats, saveDoc, createDoc, deleteDoc, renameDoc,
+  listDocs, loadDocWithStats, NewerSchemaError, saveDoc, createDoc, deleteDoc, renameDoc,
   getCurrentDocId, setCurrentDocId,
   migrateLegacyKey, uniqueUntitledName, uniqueDocName, markDirty, getIsDirty, startDocAutosave, setAutosavePaused,
 } from '../state/docStore';
@@ -34,8 +34,6 @@ import { decodeDxf } from '../dxf/encoding';
 import { DwgWorkerClient } from '../dwg/client';
 import type { DwgImport } from '../dwg/protocol';
 import { downloadDxf } from '../dxf/exporter';
-import { downloadPdf } from '../pdf/exporter';
-import { buildArtworkPdf } from '../pdf/artwork';
 import { config } from '../config';
 import { polygonBbox, clonePolygon, translatePolygon } from '../core/geometry';
 import { resolveDimension } from '../core/dimension-resolve';
@@ -229,6 +227,8 @@ export class App {
     } catch {
       await this.newDoc();
     }
+    // The last document could not be opened (e.g. it is from a newer version).
+    if (!this.currentDocId) await this.newDoc();
   }
 
   private getSnap(worldPt: Point): SnapResult {
@@ -1805,27 +1805,39 @@ export class App {
     const isUntitled = !this.currentDocName || /^Untitled( \d+)?$/.test(this.currentDocName);
     const namePrefix = isUntitled ? (config.defaultFilename || 'screen-plate') : this.currentDocName;
 
-    if (settings.type === 'artwork') {
-      const result = buildArtworkPdf(state, settings);
-      if ('pdf' in result) {
-        result.pdf.save(`${namePrefix}-artwork.pdf`);
+    // jsPDF and its dependencies are loaded only when a PDF is exported, and only the part
+    // needed for the chosen type.
+    try {
+      if (settings.type === 'artwork') {
+        const { buildArtworkPdf } = await import('../pdf/artwork');
+        const result = buildArtworkPdf(state, settings);
+        if ('pdf' in result) {
+          result.pdf.save(`${namePrefix}-artwork.pdf`);
+          return;
+        }
+        const size = (um: number) => UnitConverter.formatOutput(um, state.displayUnit, true);
+        await this.showMessageModal({
+          title: 'Export PDF',
+          message: result.error === 'empty'
+            ? 'No visible shapes on aperture layers. Mark at least one layer as aperture using the "A" button in the Layers panel.'
+            : `The apertures (${size(result.widthUm)} \u00d7 ${size(result.heightUm)}) do not fit the paper at 1:1.`,
+        });
         return;
       }
-      const size = (um: number) => UnitConverter.formatOutput(um, state.displayUnit, true);
+
+      const { downloadPdf } = await import('../pdf/exporter');
+      const unsupported = await downloadPdf(state, this.currentDocName, `${namePrefix}.pdf`, config.appName, settings);
+      if (!unsupported) {
+        await this.showMessageModal({ title: 'Export PDF', message: 'No visible content to export. Make at least one layer visible.' });
+      } else if (unsupported.length > 0) {
+        this.showNotify(`PDF exported, but these characters may not render: ${unsupported.slice(0, 10).join(' ')}`);
+      }
+    } catch (e) {
+      console.error('PDF export failed:', e);
       await this.showMessageModal({
         title: 'Export PDF',
-        message: result.error === 'empty'
-          ? 'No visible shapes on aperture layers. Mark at least one layer as aperture using the "A" button in the Layers panel.'
-          : `The apertures (${size(result.widthUm)} \u00d7 ${size(result.heightUm)}) do not fit the paper at 1:1.`,
+        message: 'The PDF could not be created. If this keeps happening, check your connection and reload the page.',
       });
-      return;
-    }
-
-    const unsupported = await downloadPdf(state, this.currentDocName, `${namePrefix}.pdf`, config.appName, settings);
-    if (!unsupported) {
-      await this.showMessageModal({ title: 'Export PDF', message: 'No visible content to export. Make at least one layer visible.' });
-    } else if (unsupported.length > 0) {
-      this.showNotify(`PDF exported, but these characters may not render: ${unsupported.slice(0, 10).join(' ')}`);
     }
   }
 
@@ -1868,7 +1880,14 @@ export class App {
       }
     }
     const stateBeforeLoad = this.history.state;
-    const loaded = await loadDocWithStats(id);
+    let loaded: Awaited<ReturnType<typeof loadDocWithStats>>;
+    try {
+      loaded = await loadDocWithStats(id);
+    } catch (e) {
+      if (!(e instanceof NewerSchemaError)) throw e;
+      await this.showMessageModal({ title: 'Open', message: e.message });
+      return;
+    }
     if (!loaded) return;
     const state = loaded.state;
     if (this.currentDocId && this.currentDocId !== id && this.history.state !== stateBeforeLoad) {

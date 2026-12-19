@@ -161,7 +161,13 @@ export async function showFileManager(deps: FileManagerDeps): Promise<void> {
         });
         input.addEventListener('blur', () => void commit());
       } else if (btn.classList.contains('fm-download')) {
-        const state = await loadDoc(id);
+        let state: AppState | null;
+        try {
+          state = await loadDoc(id);
+        } catch (err) {
+          await showMessageModal({ title: 'Download', message: err instanceof Error ? err.message : String(err) });
+          return;
+        }
         if (!state) return;
         const docs = await listDocs();
         const name = docs.find((d) => d.id === id)?.name ?? 'document';

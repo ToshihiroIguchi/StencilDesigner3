@@ -1,6 +1,6 @@
 import { dedupePoints } from '../core/reference';
 import type { AppState, Dimension, DimensionAnchor, Point, Polygon, ReferenceLine, Vertex } from '../types';
-import { createDefaultState, defaultLayers, REGMARK_LAYER, DIMENSIONS_LAYER, newId } from '../types';
+import { createDefaultState, defaultLayers, DIMENSIONS_LAYER, newId } from '../types';
 import { vertex } from '../core/vertex';
 import { normalizeAllWithStats } from '../normalize';
 import localforage from 'localforage';
@@ -54,10 +54,26 @@ export async function loadDoc(id: string): Promise<AppState | null> {
   return (await loadDocWithStats(id))?.state ?? null;
 }
 
-/** Like loadDoc, but also reports how many unusable shapes were dropped while loading. */
+/** Thrown when a stored document was saved by a newer version of the application. */
+export class NewerSchemaError extends Error {
+  constructor(readonly schemaVersion: number) {
+    super('This document was saved by a newer version of the application. Please update the application to open it.');
+    this.name = 'NewerSchemaError';
+  }
+}
+
+/**
+ * Like loadDoc, but also reports how many unusable shapes were dropped while loading.
+ * Throws NewerSchemaError for a document from a newer version: repairing it here and
+ * autosaving the result would strip data this version does not know about.
+ */
 export async function loadDocWithStats(id: string): Promise<MigrationResult | null> {
   const raw = await localforage.getItem<unknown>(`doc:${id}`);
   if (!raw) return null;
+  const storedVersion = (raw as { schemaVersion?: unknown }).schemaVersion;
+  if (typeof storedVersion === 'number' && storedVersion > CURRENT_SCHEMA_VERSION) {
+    throw new NewerSchemaError(storedVersion);
+  }
   const result = migrateStateWithStats(raw as Partial<AppState>);
   if (result.droppedShapes > 0) {
     console.warn(`loadDoc: ${result.droppedShapes} unusable shape(s) were dropped from document ${id}`);
@@ -335,107 +351,26 @@ export interface MigrationResult {
   droppedAnnotations: number;
 }
 
-/** Brings a stored or imported document up to the current schema and repairs it. */
+/** Repairs a stored or imported document and fills in any missing fields with defaults. */
 export function migrateStateWithStats(s: Partial<AppState>): MigrationResult {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const v = (s as any).schemaVersion ?? 1;
   const sanitizedShapes = sanitizeShapes(s.shapes);
-  let state: Partial<AppState> = {
+  const sanitizedDims = sanitizeDimensions(s.dimensions);
+  const sanitizedAnns = sanitizeAnnotations(s.annotations);
+  const finalState: AppState = {
+    ...createDefaultState(),
     ...s,
     shapes: sanitizedShapes.shapes,
     layers: Array.isArray(s.layers) ? s.layers : defaultLayers(),
-  };
-
-  if (v < 2) {
-    state = {
-      ...createDefaultState(),
-      ...state,
-      layers: defaultLayers(),
-      activeLayerName: '0',
-      schemaVersion: 2,
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      shapes: ((state.shapes as any[]) ?? []).map((p: any) => ({ ...p, layer: '0' })),
-    };
-  }
-
-  if (v < 3) {
-    const existingLayers = state.layers ?? defaultLayers();
-    state = {
-      ...state,
-      schemaVersion: 3,
-      layers: existingLayers.some((l) => l.name === 'REGMARK')
-        ? existingLayers
-        : [...existingLayers, { ...REGMARK_LAYER }],
-    };
-  }
-
-  if (v < 4) {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const assignIds = (ring: any[]): any[] =>
-      ring.map((p: any) => (p.id ? p : vertex(p.x, p.y)));
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const migratedShapes = ((state.shapes ?? []) as any[]).map((shape: any) => ({
-      ...shape,
-      outer: assignIds(shape.outer ?? []),
-      holes: (shape.holes ?? []).map(assignIds),
-    }));
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const migratedDims: Dimension[] = ((state as any).dimensions ?? []).map((d: any): Dimension => {
-      if (d.anchor1 && d.anchor2) return d as Dimension;
-      const freeAnchor = (pt: { x: number; y: number }): DimensionAnchor => ({
-        kind: 'free',
-        point: { x: pt.x, y: pt.y },
-      });
-      return {
-        id: d.id,
-        kind: d.kind,
-        anchor1: freeAnchor(d.p1 ?? { x: 0, y: 0 }),
-        anchor2: freeAnchor(d.p2 ?? { x: 0, y: 0 }),
-        offset: d.offset ?? 0,
-        layer: d.layer ?? 'DIMENSIONS',
-        frozen: true,
-      };
-    });
-    state = {
-      ...state,
-      schemaVersion: 4,
-      shapes: migratedShapes,
-      dimensions: migratedDims,
-    };
-  }
-
-  if (v < 5) {
-    const LEGACY = new Set(['REGMARK', 'OUTLINE']);
-    const newLayers = (state.layers ?? []).filter((l) => !LEGACY.has(l.name));
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const newShapes = ((state.shapes ?? []) as any[]).map((s: any) =>
-      LEGACY.has(s.layer) ? { ...s, layer: '0' } : s
-    );
-    state = { ...state, schemaVersion: 5, layers: newLayers, shapes: newShapes };
-  }
-
-  if (v < 6) {
-    state = { ...state, schemaVersion: 6, displayUnit: 'mm' };
-  }
-
-  if (v < 7) {
-    state = { ...state, schemaVersion: 7 };
-  }
-
-  if (v < 8) {
-    state = { ...state, schemaVersion: 8 };
-  }
-
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const sanitizedDims = sanitizeDimensions((state as any).dimensions);
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const sanitizedAnns = sanitizeAnnotations((state as any).annotations);
-  const finalState = {
-    ...(state as AppState),
     dimensions: sanitizedDims.dimensions,
     annotations: sanitizedAnns.annotations,
-    references: sanitizeReferences(state.references),
-    showReferences: state.showReferences ?? true,
+    references: sanitizeReferences(s.references),
+    showReferences: s.showReferences ?? true,
+    // Files without a unit predate the setting and were drawn in mm.
+    displayUnit: s.displayUnit === 'um' || s.displayUnit === 'mm' ? s.displayUnit : 'mm',
+    // Keep a newer stored version so a later save does not mislabel that document.
+    schemaVersion: typeof s.schemaVersion === 'number' && s.schemaVersion > CURRENT_SCHEMA_VERSION
+      ? s.schemaVersion
+      : CURRENT_SCHEMA_VERSION,
   };
 
   const defaultApertureMap: Record<string, boolean> = {
@@ -443,8 +378,8 @@ export function migrateStateWithStats(s: Partial<AppState>): MigrationResult {
   };
   finalState.layers = finalState.layers.map((l) => {
     if (l.name === 'DIMENSIONS') return { ...DIMENSIONS_LAYER, visible: l.visible, locked: l.locked };
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    if ((l as any).isAperture === undefined) {
+    // Stored files may predate the isAperture flag.
+    if ((l as Partial<typeof l>).isAperture === undefined) {
       return { ...l, isAperture: defaultApertureMap[l.name] ?? false };
     }
     return l;
@@ -464,9 +399,7 @@ export function migrateStateWithStats(s: Partial<AppState>): MigrationResult {
     layerNames.has(o.layer) ? o : { ...o, layer: '0' };
   finalState.shapes = finalState.shapes.map(fixLayer);
   finalState.dimensions = finalState.dimensions.map(fixLayer);
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  finalState.annotations = (finalState.annotations as any[]).map(fixLayer) as typeof finalState.annotations;
-
+  finalState.annotations = finalState.annotations.map(fixLayer);
   finalState.references = finalState.references.map(fixLayer);
   const normalized = normalizeAllWithStats(finalState.shapes);
   finalState.shapes = normalized.polygons;

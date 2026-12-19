@@ -1,4 +1,4 @@
-import { parse, type Font } from 'opentype.js';
+import type { Font } from 'opentype.js';
 
 // Solid (non-stencil) font: bridges would leave unwanted gaps on a mesh screen.
 // The same file is embedded in PDF exports, so its bytes are fetched once and shared.
@@ -30,8 +30,9 @@ export function getCachedFont(): Font | null { return cached; }
 export async function loadFont(): Promise<Font> {
   if (cached) return cached;
   if (pending) return pending;
-  pending = loadFontBytes()
-    .then((buf) => {
+  // opentype.js is loaded on first use so it stays out of the startup bundle.
+  pending = Promise.all([loadFontBytes(), import('opentype.js')])
+    .then(([buf, { parse }]) => {
       cached = parse(buf);
       return cached;
     })
