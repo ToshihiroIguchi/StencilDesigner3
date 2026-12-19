@@ -319,6 +319,16 @@
           <input id="drc-min-spacing" type="number" min="0" step="10" value="30">
           <span class="unit-label" translate="no">µm</span>
         </label>
+        <label class="drc-cfg-row" title="0 disables the check">
+          <span>Min area</span>
+          <input id="drc-min-area" type="number" min="0" step="1" value="0">
+          <span class="area-unit-label" translate="no">µm²</span>
+        </label>
+        <label class="drc-cfg-row" title="0 disables the check">
+          <span>Min corner angle</span>
+          <input id="drc-min-corner" type="number" min="0" max="180" step="1" value="0">
+          <span translate="no">°</span>
+        </label>
       </div>
       <div id="drc-list"><p class="muted">No errors</p></div>
     </div>

@@ -222,6 +222,7 @@ body.light #canvas-container {
   cursor: default;
 }
 .drc-cfg-row span:first-child { flex: 1; }
+.drc-cfg-row input[type=checkbox] { margin: 0 2px; cursor: pointer; }
 .drc-cfg-row input[type=number] {
   width: 56px;
   background: var(--bg3);

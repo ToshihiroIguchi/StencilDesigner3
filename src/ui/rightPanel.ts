@@ -337,6 +337,7 @@ export interface UnitUIDeps {
   filletRadius: number;
   drcMinApertureUm: number;
   drcMinSpacingUm: number;
+  drcMinAreaUm2: number;
   duplicatePitchX: number;
   duplicatePitchY: number;
   refreshRightPanel(): void;
@@ -353,6 +354,9 @@ export function updateUnitUI(state: AppState, deps: UnitUIDeps): void {
   document.querySelectorAll('.unit-label').forEach((el) => {
     el.textContent = unit === 'mm' ? 'mm' : 'µm';
   });
+  document.querySelectorAll('.area-unit-label').forEach((el) => {
+    el.textContent = unit === 'mm' ? 'mm²' : 'µm²';
+  });
 
   const displayUnitLabel = unit === 'um' ? 'µm' : unit;
   document.querySelectorAll('.duplicate-modal-pitch-label').forEach((el) => { el.textContent = `Pitch (${displayUnitLabel})`; });
@@ -363,6 +367,10 @@ export function updateUnitUI(state: AppState, deps: UnitUIDeps): void {
     if (el.id.includes('nx') || el.id.includes('ny')) return;
     if (el.id === 'drc-min-aperture' || el.id === 'drc-min-spacing') {
       el.step = isMm ? '0.01' : '10';
+    } else if (el.id === 'drc-min-area') {
+      el.step = isMm ? '0.001' : '100';
+    } else if (el.id === 'drc-min-corner') {
+      el.step = '1';
     } else if (el.id === 'fillet-r' || el.id.includes('pitch') || el.id.includes('modal-x') || el.id.includes('modal-y')) {
       el.step = isMm ? '0.1' : '100';
     } else if (el.id === 'rect-x' || el.id === 'rect-y' || el.id === 'rect-w' || el.id === 'rect-h'
@@ -414,6 +422,9 @@ export function updateUnitUI(state: AppState, deps: UnitUIDeps): void {
 
   const drcSInput = document.getElementById('drc-min-spacing') as HTMLInputElement | null;
   if (drcSInput) drcSInput.value = UnitConverter.formatOutput(deps.drcMinSpacingUm, unit);
+
+  const drcAreaInput = document.getElementById('drc-min-area') as HTMLInputElement | null;
+  if (drcAreaInput) drcAreaInput.value = UnitConverter.formatArea(deps.drcMinAreaUm2, unit);
 
   const dupPxIn = document.getElementById('duplicate-modal-px') as HTMLInputElement | null;
   if (dupPxIn) dupPxIn.value = UnitConverter.formatOutput(deps.duplicatePitchX, unit);

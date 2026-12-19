@@ -166,7 +166,16 @@ export class App {
       this.filletRadius = prefs.filletRadius;
       const rInput = document.getElementById('fillet-r') as HTMLInputElement | null;
       if (rInput) rInput.value = String(this.filletRadius);
-      this.drcConfig = { minApertureUm: prefs.drcMinApertureUm, minSpacingUm: prefs.drcMinSpacingUm };
+      this.drcConfig = {
+        minApertureUm: prefs.drcMinApertureUm,
+        minSpacingUm: prefs.drcMinSpacingUm,
+        minAreaUm2: prefs.drcMinAreaUm2 ?? 0,
+        minCornerAngleDeg: prefs.drcMinCornerAngleDeg ?? 0,
+      };
+      const areaInput = document.getElementById('drc-min-area') as HTMLInputElement | null;
+      const cornerInput = document.getElementById('drc-min-corner') as HTMLInputElement | null;
+      if (areaInput) areaInput.value = UnitConverter.formatArea(this.drcConfig.minAreaUm2, this.history.state.displayUnit);
+      if (cornerInput) cornerInput.value = String(this.drcConfig.minCornerAngleDeg);
       const aInput = document.getElementById('drc-min-aperture') as HTMLInputElement | null;
       const sInput = document.getElementById('drc-min-spacing') as HTMLInputElement | null;
       if (aInput) aInput.value = String(this.drcConfig.minApertureUm);
@@ -2072,6 +2081,7 @@ export class App {
       filletRadius: this.filletRadius,
       drcMinApertureUm: this.drcConfig.minApertureUm,
       drcMinSpacingUm: this.drcConfig.minSpacingUm,
+      drcMinAreaUm2: this.drcConfig.minAreaUm2,
       duplicatePitchX: this.duplicatePitchX,
       duplicatePitchY: this.duplicatePitchY,
       refreshRightPanel: () => this.updateRightPanel(this.history.state),

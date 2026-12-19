@@ -234,7 +234,7 @@ On Linux, open the port if you share the app and a firewall is active
 | **DXF I/O** | Import LWPOLYLINE / LINE entities from DXF; export all shapes as LWPOLYLINE and text notes as MTEXT |
 | **DWG import** | Import DWG drawings (LINE / LWPOLYLINE / POLYLINE / ARC / CIRCLE / ELLIPSE / SPLINE, plus INSERT / MINSERT block expansion) via the bundled GNU LibreDWG (WebAssembly), decoded off the main thread in a Web Worker |
 | **PDF export** | Vector A4 / A3 review drawing (standard scale, aperture fills, title block, dimensions, notes, Japanese font embedding via Noto Sans JP) and 1:1 artwork |
-| **DRC** | Minimum aperture check (narrowest passage width), minimum spacing check, overlap detection |
+| **DRC** | Minimum aperture check (narrowest passage width), minimum spacing check, overlap detection, minimum aperture area, minimum corner angle |
 | **Properties** | Numeric X / Y position and W / H size editing in the right panel |
 | **Grid & Snapping** | Adaptive major grid + 1/5 sub-grid; smart proximity corner-to-corner snapping, vertex/edge/center/midpoint snap, temporary reference point (G / O) |
 | **Rulers** | Horizontal and vertical rulers with major and minor tick marks |
@@ -403,9 +403,13 @@ The DRC panel is always visible in the **right panel**. DRC runs automatically e
 |---|---|---|
 | **Min aperture** | 30 µm | Minimum narrowest-passage width of a single shape. Catches thin arms in L-shapes that a bounding-box check would miss. |
 | **Min spacing** | 30 µm | Minimum edge-to-edge distance between any two shapes. |
+| **Min area** | 0 (off) | Minimum aperture area (holes subtracted), entered in the display unit squared (mm² or µm²). `0` disables the check. |
+| **Min corner angle** | 0 (off) | Minimum interior angle of the opening at each corner, in degrees. `0` disables the check. |
 
 - **Error** (red dashed outline): aperture too small, or shapes overlap.
 - **Warning** (yellow): shapes are closer than the min spacing threshold.
+- **Warning** (yellow) is also raised for apertures smaller than the min area and for corners of the opening sharper than the min corner angle.
+- Findings are limited per category to keep the list readable: aperture 10, spacing / overlap 20, area 10, corners 10.
 - Click an error in the DRC list to pan the view to the violation location.
 - Settings are persisted to IndexedDB and survive page refresh.
 
@@ -657,7 +661,7 @@ src/
 │   ├── boolean.ts        — Union / difference via Clipper-lib
 │   ├── fillet.ts         — Arc interpolation and fillet geometry
 │   ├── cut.ts            — Slice/cut polygon splitting along lines
-│   ├── drc.ts            — Design rule checks (aperture, spacing, overlap)
+│   ├── drc.ts            — Design rule checks (aperture, spacing, overlap, min area, min corner angle)
 │   ├── snap.ts           — Proximity smart snapping core
 │   ├── anchor-from-snap.ts — Associative dimension anchor resolution from snaps
 │   ├── dimension-resolve.ts — Runtime anchor tracking for dynamic dimensions
