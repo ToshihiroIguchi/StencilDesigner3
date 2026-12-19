@@ -35,10 +35,15 @@ export const UnitConverter = {
     return unit === 'mm' ? Math.round(floatVal * 1e6) : Math.round(floatVal);
   },
 
-  /** Format an area given in µm² as mm² (4 decimals) or µm² (integer). */
+  /**
+   * Format an area given in µm² as mm² or µm² (integer).
+   * mm² uses 6 decimals (1 µm² resolution), with trailing zeros trimmed down to
+   * a minimum of 4 decimals (0.0015 -> "0.0015", 1460 µm² -> "0.00146", 250000 -> "0.2500").
+   */
   formatArea(um2: number, unit: 'mm' | 'um', withSymbol = false): string {
     if (unit === 'mm') {
-      const val = (um2 / 1e6).toFixed(4);
+      let val = (um2 / 1e6).toFixed(6);
+      val = val.replace(/(\.\d{4})(\d*?)0+$/, '$1$2');
       return withSymbol ? `${val} mm²` : val;
     }
     const val = Math.round(um2).toString();

@@ -141,11 +141,20 @@ export function runDrc(
       const a = polygonArea(shape);
       if (a >= config.minAreaUm2) continue;
       count++;
+      // Outer ring vertex nearest the bbox centre: always on the outline, even for concave shapes.
+      const cx = (bb.minX + bb.maxX) / 2;
+      const cy = (bb.minY + bb.maxY) / 2;
+      let loc = { x: shape.outer[0].x, y: shape.outer[0].y };
+      let best = Infinity;
+      for (const p of shape.outer) {
+        const d = (p.x - cx) ** 2 + (p.y - cy) ** 2;
+        if (d < best) { best = d; loc = { x: p.x, y: p.y }; }
+      }
       errors.push({
         shapeId: shape.id,
         message: `Area ${UnitConverter.formatArea(a, unit, true)} < ${UnitConverter.formatArea(config.minAreaUm2, unit, true)}`,
         severity: 'warning',
-        loc: { x: Math.round((bb.minX + bb.maxX) / 2), y: Math.round((bb.minY + bb.maxY) / 2) },
+        loc,
       });
     }
   }

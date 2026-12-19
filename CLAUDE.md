@@ -54,7 +54,7 @@ src/
     boolean.ts      — union/difference via Clipper-lib
     fillet.ts       — fillet corner rounding
     cut.ts          — line-based polygon slicing
-    drc.ts          — Design Rule Check (aperture, spacing, overlap)
+    drc.ts          — Design Rule Check (aperture, spacing, overlap, min area, min corner angle)
     snap.ts         — Proximity smart snapping
     anchor-from-snap.ts — Snap to dimension anchor resolution
     dimension-resolve.ts — Dynamic dimension anchor tracking

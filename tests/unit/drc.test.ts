@@ -152,6 +152,30 @@ describe('DRC minimum area', () => {
   });
 });
 
+describe('DRC minimum area location', () => {
+  it('places the marker on the outline of a concave C-shape', () => {
+    const c: Polygon = {
+      id: 'c',
+      outer: [
+        { x: 0, y: 0 }, { x: 300, y: 0 }, { x: 300, y: 100 }, { x: 100, y: 100 },
+        { x: 100, y: 200 }, { x: 300, y: 200 }, { x: 300, y: 300 }, { x: 0, y: 300 },
+      ],
+      holes: [],
+      layer: '0',
+    };
+    const errs = runDrc([c], [apertureLayer], { ...cfg, minAreaUm2: 1_000_000 }).filter((e) => e.message.startsWith('Area'));
+    expect(errs).toHaveLength(1);
+    expect(c.outer.some((p) => p.x === errs[0].loc.x && p.y === errs[0].loc.y)).toBe(true);
+  });
+  it('shows 1 um2 resolution and round-trips the input', async () => {
+    const { UnitConverter } = await import('../../src/core/format');
+    expect(UnitConverter.formatArea(1460, 'mm')).toBe('0.00146');
+    expect(UnitConverter.formatArea(1500, 'mm')).toBe('0.0015');
+    expect(UnitConverter.parseArea('0.00146', 'mm')).toBe(1460);
+    expect(UnitConverter.parseArea(UnitConverter.formatArea(1460, 'mm'), 'mm')).toBe(1460);
+  });
+});
+
 describe('DRC sharp corners', () => {
   const sharp = { ...cfg, minCornerAngleDeg: 30 };
   const tri: Polygon = {
