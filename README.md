@@ -1,6 +1,6 @@
 # StencilDesigner3
 
-A browser-based 2D CAD editor for screen-printing stencil / solder-paste mask design.
+A browser-based 2D CAD editor for screen-printing plate (screen mask) design.
 It runs entirely in the browser; there is no backend.
 
 > **Live demo:** [https://toshihiroiguchi.github.io/StencilDesigner3/](https://toshihiroiguchi.github.io/StencilDesigner3/)
@@ -169,7 +169,7 @@ The browser keeps them separately for each address. Therefore:
 - Deleting or replacing the app folder does **not** delete your drawings. Clearing the
   browser's site data **does**.
 - **Back up important drawings** as files: choose *File > Open Document...* and use the
-  **Download** button to save a `.stencil` file. Load it with *File > Open from Disk...*.
+  **Download** button to save a `.sd3` file. Load it with *File > Open from Disk...*.
 
 ### Updating to a new release
 
@@ -213,7 +213,7 @@ Notes:
   who can reach the port. Use it only on a trusted network, and never expose it to the
   internet (no router port forwarding). Press `Ctrl + C` when you are done.
 - **Data stays per device:** each browser saves its own drawings. Move a drawing with a
-  `.stencil` file (or export DXF / PDF).
+  `.sd3` file (or export DXF / PDF).
 
 ### macOS and Linux
 
@@ -227,7 +227,7 @@ On Linux, open the port if you share the app and a firewall is active
 
 | Category | Details |
 |---|---|
-| **Drawing** | Rectangle (Box), Circle (polygon approximation), free Polygon, Fillet tool, Text tool (stencil font converted to aperture polygons via opentype.js), Slice tool (cut polygons along a straight line) |
+| **Drawing** | Rectangle (Box), Circle (polygon approximation), free Polygon, Fillet tool, Text tool (Big Shoulders Stencil Display font converted to aperture polygons via opentype.js), Slice tool (cut polygons along a straight line) |
 | **Editing** | Move, Duplicate / Array dialog (nx × ny grid with pitch), Clipboard operations (Cut, Copy, Paste, Duplicate), Delete |
 | **Annotations / Dimensions** | Interactive linear dimensions (horizontal & vertical with smart anchors tracking geometry), Centerlines between parallel edges, Leader arrows, Text notes (exported to DXF as MTEXT), Distance measurement tool |
 | **Boolean ops** | Union (merge), Difference (subtract) via Clipper-lib |
@@ -238,7 +238,7 @@ On Linux, open the port if you share the app and a firewall is active
 | **Properties** | Numeric X / Y position and W / H size editing in the right panel |
 | **Grid & Snapping** | Adaptive major grid + 1/5 sub-grid; smart proximity corner-to-corner snapping, vertex/edge/center/midpoint snap, temporary reference point (G / O) |
 | **Rulers** | Horizontal and vertical rulers with major and minor tick marks |
-| **Document management** | Multi-document manager (IndexedDB docStore), document renaming, storage usage tracking, local `.stencil` file save & open |
+| **Document management** | Multi-document manager (IndexedDB docStore), document renaming, storage usage tracking, local `.sd3` file save & open |
 | **History** | 50-level undo / redo |
 | **Persistence** | Auto-save to IndexedDB (survives page refresh) |
 | **Theme & Units** | Dark / Light mode toggle; switchable display units (mm / µm) |
@@ -351,12 +351,12 @@ Select **2 or more** shapes and click **Union**. All selected shapes are merged 
 
 ### Document Management & File I/O
 
-Import and export actions live in the **File** menu in the header. You can also **drag and drop** a `.dxf`, `.dwg`, or `.stencil` file onto the canvas.
+Import and export actions live in the **File** menu in the header. You can also **drag and drop** a `.dxf`, `.dwg`, or `.sd3` file onto the canvas.
 
 #### Document Management
 - **New Document:** Creates a blank document in the local workspace.
 - **Open Document…:** Opens the document manager modal listing all local documents stored in IndexedDB, with storage space usage and per-document delete/rename options.
-- **Open from Disk…:** Loads a previously saved `.stencil` or `.json` file from local disk.
+- **Open from Disk…:** Loads a previously saved `.sd3` or `.json` file from local disk.
 - **Document Renaming:** Click the document name label in the header to rename the active document.
 
 #### Importing CAD Drawings
@@ -682,7 +682,7 @@ src/
 │   ├── circle.ts         — Circle drawing and numeric placement
 │   ├── polygon.ts        — Free polygon drawing
 │   ├── fillet.ts         — Fillet tool with vertex-click and radius adjustment
-│   ├── text.ts           — Text-to-polygon stencil placement tool
+│   ├── text.ts           — Text-to-polygon placement tool
 │   ├── cut.ts            — Slice / cut tool for splitting shapes with a line
 │   ├── measure.ts        — Interactive two-point measurement tool
 │   ├── dimension.ts      — Associative linear dimension tool (H / V)

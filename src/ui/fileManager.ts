@@ -14,12 +14,12 @@ export function escHtml(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
-export function downloadDocAsStencil(name: string, state: AppState): void {
+export function downloadDocAsProject(name: string, state: AppState): void {
   const blob = new Blob([JSON.stringify(state)], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `${name}.stencil`;
+  a.download = `${name}.sd3`;
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
@@ -27,20 +27,20 @@ export function downloadDocAsStencil(name: string, state: AppState): void {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-/** Throws if parsed JSON cannot plausibly be a stencil document. */
-export function validateStencilJson(raw: unknown): void {
+/** Throws if parsed JSON cannot plausibly be a project document. */
+export function validateProjectJson(raw: unknown): void {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
-    throw new Error('Invalid stencil file');
+    throw new Error('Invalid project file');
   }
   const o = raw as Record<string, unknown>;
-  if (o.shapes !== undefined && !Array.isArray(o.shapes)) throw new Error('Invalid stencil file: shapes must be an array');
-  if (o.layers !== undefined && !Array.isArray(o.layers)) throw new Error('Invalid stencil file: layers must be an array');
-  if (o.shapes === undefined && o.layers === undefined) throw new Error('Invalid stencil file: no shapes or layers');
+  if (o.shapes !== undefined && !Array.isArray(o.shapes)) throw new Error('Invalid project file: shapes must be an array');
+  if (o.layers !== undefined && !Array.isArray(o.layers)) throw new Error('Invalid project file: layers must be an array');
+  if (o.shapes === undefined && o.layers === undefined) throw new Error('Invalid project file: no shapes or layers');
   const badShape = (o.shapes as unknown[] | undefined)?.some((s) => {
     const p = s as { outer?: unknown } | null;
     return typeof p !== 'object' || p === null || !Array.isArray(p.outer);
   });
-  if (badShape) throw new Error('Invalid stencil file: a shape has no outline');
+  if (badShape) throw new Error('Invalid project file: a shape has no outline');
 }
 
 export interface FileManagerDeps {
@@ -162,7 +162,7 @@ export async function showFileManager(deps: FileManagerDeps): Promise<void> {
         if (!state) return;
         const docs = await listDocs();
         const name = docs.find((d) => d.id === id)?.name ?? 'document';
-        downloadDocAsStencil(name, state);
+        downloadDocAsProject(name, state);
       } else if (btn.classList.contains('fm-delete')) {
         const docs = await listDocs();
         const name = docs.find((d) => d.id === id)?.name ?? 'this document';
@@ -191,16 +191,16 @@ export async function showFileManager(deps: FileManagerDeps): Promise<void> {
   };
 }
 
-export async function importStencilFile(
+export async function importProjectFile(
   file: File,
   openDoc: (id: string) => Promise<void>,
 ): Promise<void> {
   try {
     const text = await file.text();
     const raw = JSON.parse(text) as unknown;
-    validateStencilJson(raw);
+    validateProjectJson(raw);
     const docs = await listDocs();
-    const baseName = file.name.replace(/\.(stencil|json)$/i, '');
+    const baseName = file.name.replace(/\.(sd3|stencil|json)$/i, '');
     const meta = await createDoc(uniqueDocName(docs, baseName));
     try {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -211,6 +211,6 @@ export async function importStencilFile(
       throw err;
     }
   } catch (e) {
-    await showMessageModal({ title: 'Import Stencil', message: `Import failed: ${e}` });
+    await showMessageModal({ title: 'Import Project', message: `Import failed: ${e}` });
   }
 }

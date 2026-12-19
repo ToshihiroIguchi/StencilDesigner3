@@ -68,16 +68,16 @@ describe('doc_list locking', () => {
   });
 });
 
-describe('validateStencilJson', () => {
+describe('validateProjectJson', () => {
   it('accepts valid and rejects malformed input', async () => {
-    const { validateStencilJson } = await import('../../src/ui/fileManager');
-    expect(() => validateStencilJson({ shapes: [], layers: [] })).not.toThrow();
-    expect(() => validateStencilJson({})).toThrow();
-    expect(() => validateStencilJson({ shapes: [null] })).toThrow();
-    expect(() => validateStencilJson({ shapes: [{ outer: [] }] })).not.toThrow();
-    expect(() => validateStencilJson([])).toThrow();
-    expect(() => validateStencilJson(null)).toThrow();
-    expect(() => validateStencilJson({ shapes: {} })).toThrow();
-    expect(() => validateStencilJson({ layers: 'x' })).toThrow();
+    const { validateProjectJson } = await import('../../src/ui/fileManager');
+    expect(() => validateProjectJson({ shapes: [], layers: [] })).not.toThrow();
+    expect(() => validateProjectJson({})).toThrow();
+    expect(() => validateProjectJson({ shapes: [null] })).toThrow();
+    expect(() => validateProjectJson({ shapes: [{ outer: [] }] })).not.toThrow();
+    expect(() => validateProjectJson([])).toThrow();
+    expect(() => validateProjectJson(null)).toThrow();
+    expect(() => validateProjectJson({ shapes: {} })).toThrow();
+    expect(() => validateProjectJson({ layers: 'x' })).toThrow();
   });
 });

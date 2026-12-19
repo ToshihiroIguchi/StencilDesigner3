@@ -608,7 +608,7 @@ export async function downloadPdf(
 ): Promise<string[] | null> {
   const pdf = await buildPdf(state, docName, appName, options);
   if (!pdf) return null;
-  pdf.save(filename ?? `${docName || 'stencil'}.pdf`);
+  pdf.save(filename ?? `${docName || 'screen-plate'}.pdf`);
   const visible = new Set(state.layers.filter((l) => l.visible).map((l) => l.name));
   return findUnsupportedPdfChars([
     docName,
