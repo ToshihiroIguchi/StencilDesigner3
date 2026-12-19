@@ -25,7 +25,7 @@ import {
 } from '../state/commands';
 import { loadPrefs, savePrefs } from '../state/autosave';
 import {
-  listDocs, loadDoc, saveDoc, createDoc, deleteDoc, renameDoc,
+  listDocs, loadDocWithStats, saveDoc, createDoc, deleteDoc, renameDoc,
   getCurrentDocId, setCurrentDocId,
   migrateLegacyKey, uniqueUntitledName, uniqueDocName, markDirty, getIsDirty, startDocAutosave, setAutosavePaused,
 } from '../state/docStore';
@@ -124,9 +124,10 @@ export class App {
   private storageBannerTimer: ReturnType<typeof setTimeout> | null = null;
   private dragCounter = 0;
   private tempRefPoint: Point | null = null;
-  /** Kept between imports so the DWG WASM module is initialized only once. */
+  /** Reused while an import dialog is open; released afterwards to free the WASM heap. */
   private readonly dwgWorker = new DwgWorkerClient();
   private dwgImportRunning = false;
+  private dxfImportRunning = false;
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
@@ -470,8 +471,8 @@ export class App {
     fileInput?.addEventListener('change', (e) => {
       const file = (e.target as HTMLInputElement).files?.[0];
       if (file) {
-        void this.loadDxfFile(file).then(() => {
-          if (fileInput) fileInput.value = '';
+        void this.loadDxfFile(file).finally(() => {
+          fileInput.value = '';
         });
       }
     });
@@ -521,7 +522,7 @@ export class App {
       if (!file) return;
       const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
       if (ext === 'dxf') {
-        this.loadDxfFile(file);
+        void this.loadDxfFile(file);
       } else if (ext === 'dwg') {
         void this.loadDwgFile(file);
       } else if (ext === 'sd3' || ext === 'stencil' || ext === 'json') {
@@ -1120,16 +1121,41 @@ export class App {
   }
 
   private async loadDxfFile(file: File): Promise<void> {
-    const text = decodeDxf(new Uint8Array(await file.arrayBuffer()));
-
+    if (this.dxfImportRunning) {
+      this.showNotify('A DXF import is already in progress.');
+      return;
+    }
+    this.dxfImportRunning = true;
     try {
-      const result = await importDxf(text);
-      await this.showImportDialog(result, file.name, {
-        hasSegments: !!result.source?.segments.length,
-        rebuild: (gapToleranceUm, includeHidden) => rechainImport(result, gapToleranceUm, includeHidden),
-      });
-    } catch (e) {
-      await this.showMessageModal({ title: 'Import DXF', message: `DXF import failed: ${e}` });
+      this.setLoading(true, 'Parsing DXF…');
+      let result: ImportResult;
+      try {
+        const text = decodeDxf(new Uint8Array(await file.arrayBuffer()));
+        result = await importDxf(text);
+      } catch (e) {
+        this.setLoading(false);
+        await this.showMessageModal({
+          title: 'Import DXF',
+          message: `DXF import failed: ${e instanceof Error ? e.message : e}`,
+        });
+        return;
+      }
+      // The overlay sits above modals, so hide it before the dialog opens.
+      this.setLoading(false);
+      try {
+        await this.showImportDialog(result, file.name, {
+          hasSegments: !!result.source?.segments.length,
+          rebuild: (gapToleranceUm, includeHidden) => rechainImport(result, gapToleranceUm, includeHidden),
+        });
+      } catch (e) {
+        await this.showMessageModal({
+          title: 'Import DXF',
+          message: `DXF import failed: ${e instanceof Error ? e.message : e}`,
+        });
+      }
+    } finally {
+      this.setLoading(false);
+      this.dxfImportRunning = false;
     }
   }
 
@@ -1261,7 +1287,7 @@ export class App {
     // Configure unit dropdown options
     if (unitSelect) {
       unitSelect.innerHTML = `
-        <option value="auto">Auto (Detected: ${detectedUnit})</option>
+        <option value="auto">Auto (${result.unitAssumed ? 'Assumed' : 'Detected'}: ${detectedUnit})</option>
         <option value="mm">Millimeters (mm)</option>
         <option value="in">Inches (in)</option>
         <option value="um">Micrometers (µm)</option>
@@ -1418,9 +1444,14 @@ export class App {
           return [type, count];
         })
         .filter(([, count]) => count > 0);
-      note.textContent = ignored.length > 0
+      const unitWarning = parsed.unitAssumed
+        ? `The file does not declare its units; assumed ${detectedUnit}. Check the unit setting.`
+        : '';
+      const ignoredText = ignored.length > 0
         ? 'Ignored: ' + ignored.map(([t, c]) => `${c} ${formatIgnoredType(t)}`).join(', ')
         : '';
+      note.textContent = [unitWarning, ignoredText].filter(Boolean).join('\n');
+      note.style.whiteSpace = 'pre-line';
       // During a rebuild OK stays usable and waits for it: leaving the gap field by
       // clicking OK starts one, and that click must not be lost.
       okBtn.disabled = !rebuilding
@@ -1832,8 +1863,9 @@ export class App {
       }
     }
     const stateBeforeLoad = this.history.state;
-    const state = await loadDoc(id);
-    if (!state) return;
+    const loaded = await loadDocWithStats(id);
+    if (!loaded) return;
+    const state = loaded.state;
     if (this.currentDocId && this.currentDocId !== id && this.history.state !== stateBeforeLoad) {
       // Edited while loading: persist those edits before they are discarded
       try {
@@ -1866,6 +1898,9 @@ export class App {
     this.updateDocNameLabel();
     this.updateUnitUI();
     this.requestRender();
+    if (loaded.droppedShapes > 0) {
+      this.showNotify(`${loaded.droppedShapes} damaged shape(s) in this document could not be loaded.`);
+    }
   }
 
   async newDoc(): Promise<void> {

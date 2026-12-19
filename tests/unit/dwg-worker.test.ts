@@ -59,12 +59,52 @@ describe('DWG worker', () => {
     await expect(client.rebuild(1000, false)).rejects.toThrow('no longer available');
   });
 
-  it('discards a worker that failed and starts another one', async () => {
-    const broken = fakeWorker(async () => { throw new Error('bad file'); });
-    const client = clientFor(broken, fakeWorker());
+  it('keeps the worker and drawing when one request fails', async () => {
+    const worker = fakeWorker();
+    const client = clientFor(worker);
+    await client.parse(new ArrayBuffer(0));
+    const original = worker.postMessage;
+    // Make the next request fail in the worker without touching the retained drawing.
+    worker.postMessage = (request: DwgRequest) => {
+      if ('id' in request && request.type === 'rebuild' && request.gapToleranceUm === 1) {
+        worker.onmessage?.({ data: { id: request.id, error: 'boom' } });
+        return;
+      }
+      original(request);
+    };
+    await expect(client.rebuild(1, false)).rejects.toThrow('boom');
+    expect(worker.terminated).toBe(false);
+    expect((await client.rebuild(1000, false)).result.polygons).toHaveLength(1);
+  });
+
+  it('can parse again on the same worker after a parse failure', async () => {
+    let calls = 0;
+    const worker = fakeWorker(async () => {
+      if (calls++ === 0) throw new Error('bad file');
+      return parseOpenSquare();
+    });
+    const client = clientFor(worker);
     await expect(client.parse(new ArrayBuffer(0))).rejects.toThrow('bad file');
-    expect(broken.terminated).toBe(true);
     await expect(client.rebuild(1000, false)).rejects.toThrow('no longer available');
+    expect(worker.terminated).toBe(false);
     expect((await client.parse(new ArrayBuffer(0))).hasSegments).toBe(true);
+  });
+
+  it('terminates the worker on release and recreates it on the next parse', async () => {
+    const first = fakeWorker();
+    const client = clientFor(first, fakeWorker());
+    await client.parse(new ArrayBuffer(0));
+    client.release();
+    expect(first.terminated).toBe(true);
+    expect((await client.parse(new ArrayBuffer(0))).hasSegments).toBe(true);
+  });
+
+  it('tears everything down on a worker error event', async () => {
+    const worker = fakeWorker(() => new Promise(() => undefined));
+    const client = clientFor(worker);
+    const p = client.parse(new ArrayBuffer(0));
+    (worker.onerror as unknown as (e: { message: string }) => void)({ message: 'crash' });
+    await expect(p).rejects.toThrow('crash');
+    expect(worker.terminated).toBe(true);
   });
 });

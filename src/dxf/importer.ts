@@ -13,6 +13,7 @@ import { parseDxfLayerTable } from './layer-table';
 import { sanitizeLineweight } from '../core/lineweight';
 import {
   mmToUm,
+  RAD2DEG,
   arcPointsMm,
   bulgeArcMm,
   expandVertsMm,
@@ -56,6 +57,8 @@ export interface ImportResult {
   degenerateAsPaths?: number;
   /** Number of objects the drawing hides, imported only on request. */
   hiddenCount?: number;
+  /** True when the file declares no usable unit and the unit was guessed. */
+  unitAssumed?: boolean;
 }
 
 export interface ImportSource {
@@ -76,21 +79,39 @@ export { mmToUm };
 
 /**
  * Resolves the scaling factor to convert DXF/DWG file coordinates to integer µm.
- * Based on the AutoCAD $INSUNITS header variable.
+ * Based on the AutoCAD $INSUNITS header variable. When $INSUNITS is 0 (unitless),
+ * missing or unmapped, $MEASUREMENT (0 = imperial, 1 = metric) picks inches or
+ * millimetres, and `assumed` is set so the user can be told.
  */
-export function resolveUnitScale(insunits: number | undefined): { scale: number; unitName: string } {
+export function resolveUnitScale(
+  insunits: number | undefined,
+  measurement?: number,
+): { scale: number; unitName: string; assumed: boolean } {
   switch (insunits) {
-    case 1:  return { scale: 25400, unitName: 'in' };
-    case 2:  return { scale: 304800, unitName: 'ft' };
-    case 4:  return { scale: 1000, unitName: 'mm' };
-    case 5:  return { scale: 10000, unitName: 'cm' };
-    case 6:  return { scale: 1000000, unitName: 'm' };
-    case 8:  return { scale: 0.0254, unitName: 'µin' };
-    case 9:  return { scale: 25.4, unitName: 'mil' };
-    case 13: return { scale: 1, unitName: 'µm' };
-    case 14: return { scale: 100000, unitName: 'dm' };
-    default: return { scale: 1000, unitName: 'mm' }; // Screen printing default is mm
+    case 1:  return { scale: 25400, unitName: 'in', assumed: false };
+    case 2:  return { scale: 304800, unitName: 'ft', assumed: false };
+    case 3:  return { scale: 1609344000, unitName: 'mi', assumed: false };
+    case 4:  return { scale: 1000, unitName: 'mm', assumed: false };
+    case 5:  return { scale: 10000, unitName: 'cm', assumed: false };
+    case 6:  return { scale: 1000000, unitName: 'm', assumed: false };
+    case 7:  return { scale: 1000000000, unitName: 'km', assumed: false };
+    case 8:  return { scale: 0.0254, unitName: 'µin', assumed: false };
+    case 9:  return { scale: 25.4, unitName: 'mil', assumed: false };
+    case 10: return { scale: 914400, unitName: 'yd', assumed: false };
+    case 12: return { scale: 0.001, unitName: 'nm', assumed: false };
+    case 13: return { scale: 1, unitName: 'µm', assumed: false };
+    case 14: return { scale: 100000, unitName: 'dm', assumed: false };
+    case 15: return { scale: 10000000, unitName: 'dam', assumed: false };
+    case 16: return { scale: 100000000, unitName: 'hm', assumed: false };
+    default:
+      if (measurement === 0) return { scale: 25400, unitName: 'in', assumed: true };
+      return { scale: 1000, unitName: 'mm', assumed: true }; // Screen printing default is mm
   }
+}
+
+/** True when the extrusion Z is negative, i.e. the OCS x axis is mirrored. */
+function ocsMirrored(z: unknown): boolean {
+  return typeof z === 'number' && z < 0;
 }
 
 /** Approximate arc as polyline segments. Returns vertices with new IDs. */
@@ -650,6 +671,7 @@ export interface BuildImportOptions {
   /** The same for hidden entities, reported only when hidden objects are included. */
   hiddenIgnoredCounts?: Record<string, number>;
   hiddenCount?: number;
+  unitAssumed?: boolean;
   includeHidden?: boolean;
 }
 
@@ -919,6 +941,7 @@ export function buildImportResult(
     scale: options.scale ?? 1000,
     annotations: annotations.length > 0 ? annotations : undefined,
     hiddenCount: options.hiddenCount ?? 0,
+    unitAssumed: options.unitAssumed,
     // Needed to rebuild with another gap tolerance or with the hidden objects.
     source: allSegments.length > 0 || options.hiddenCount
       ? { segments: allSegments, closedRings: allClosedRings, rawLayers, options }
@@ -948,7 +971,8 @@ export async function importDxf(dxfText: string, options: BuildImportOptions = {
 
   // Resolve units from $INSUNITS header
   const insunits = typeof dxf?.header?.$INSUNITS === 'number' ? dxf.header.$INSUNITS : undefined;
-  const { scale, unitName } = resolveUnitScale(insunits);
+  const measurement = typeof dxf?.header?.$MEASUREMENT === 'number' ? dxf.header.$MEASUREMENT : undefined;
+  const { scale, unitName, assumed: unitAssumed } = resolveUnitScale(insunits, measurement);
 
   const blockMap: Record<string, any> = dxf?.blocks ?? {};
   const rawEntities: DxfEntity[] = dxf?.entities ?? [];
@@ -981,7 +1005,11 @@ export async function importDxf(dxfText: string, options: BuildImportOptions = {
       }
 
       case 'ARC': {
-        const pts = arcPointsMm(ent.center.x, ent.center.y, ent.radius, ent.startAngle, ent.endAngle, true);
+        // dxf-parser reports ARC angles in radians; arcPointsMm takes degrees.
+        // With extrusion z<0 the OCS x axis is mirrored: angle t maps to pi - t.
+        const pts = ocsMirrored(ent.extrusionDirectionZ)
+          ? arcPointsMm(-ent.center.x, ent.center.y, ent.radius, (Math.PI - ent.endAngle) * RAD2DEG, (Math.PI - ent.startAngle) * RAD2DEG, true)
+          : arcPointsMm(ent.center.x, ent.center.y, ent.radius, ent.startAngle * RAD2DEG, ent.endAngle * RAD2DEG, true);
         const verts = toScreenVertices(matrix, pts, scale);
         for (let i = 0; i < verts.length - 1; i++) {
           segments.push({ seg: [verts[i], verts[i + 1]], layer: lyrName });
@@ -999,7 +1027,13 @@ export async function importDxf(dxfText: string, options: BuildImportOptions = {
       case 'LWPOLYLINE':
       case 'POLYLINE': {
         const isClosed = !!(ent.shape || ent.closed);
-        const pts = expandVertsMm(ent.vertices ?? [], isClosed);
+        const mirrored = ocsMirrored(ent.type === 'POLYLINE' ? ent.extrusionDirection?.z : ent.extrusionDirectionZ);
+        const srcVerts: Array<{ x: number; y: number; bulge?: number }> = mirrored
+          ? (ent.vertices ?? []).map((v: { x: number; y: number; bulge?: number }) => ({
+            x: -v.x, y: v.y, bulge: v.bulge === undefined ? undefined : -v.bulge,
+          }))
+          : ent.vertices ?? [];
+        const pts = expandVertsMm(srcVerts, isClosed);
         const verts = toScreenVertices(matrix, pts, scale);
         if (isClosed) {
           closedRings.push({ ring: verts, layer: lyrName });
@@ -1134,5 +1168,6 @@ export async function importDxf(dxfText: string, options: BuildImportOptions = {
   return buildImportResult(segments, closedRings, rawLayers, {
     ...options, unitName, scale, referencePaths, annotations,
     ignoredCounts: visibleIgnored, hiddenIgnoredCounts: hiddenIgnored, hiddenCount,
+    unitAssumed,
   });
 }

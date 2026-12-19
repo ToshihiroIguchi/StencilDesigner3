@@ -166,7 +166,8 @@ export function convertDwgDatabase(db: DwgDatabase, options: BuildImportOptions 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const rawInsunits = (db.header as any)?.insunits ?? (db.header as any)?.$INSUNITS;
   const insunits = typeof rawInsunits === 'number' ? rawInsunits : undefined;
-  const resolved = resolveUnitScale(insunits);
+  const rawMeasurement = (db.header as any)?.measurement ?? (db.header as any)?.$MEASUREMENT; // eslint-disable-line @typescript-eslint/no-explicit-any
+  const resolved = resolveUnitScale(insunits, typeof rawMeasurement === 'number' ? rawMeasurement : undefined);
   const scale = options.scale ?? resolved.scale;
   const unitName = options.unitName ?? resolved.unitName;
 
@@ -399,6 +400,7 @@ export function convertDwgDatabase(db: DwgDatabase, options: BuildImportOptions 
   return buildImportResult(segments, closedRings, rawLayers, {
     ...options, unitName, scale, referencePaths, annotations,
     ignoredCounts: visibleIgnored, hiddenIgnoredCounts: hiddenIgnored, hiddenCount,
+    unitAssumed: options.scale === undefined && resolved.assumed,
   });
 }
 

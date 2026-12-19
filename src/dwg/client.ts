@@ -29,10 +29,12 @@ export class DwgWorkerClient {
     return this.request(this.worker, (id) => ({ id, type: 'rebuild', gapToleranceUm, includeHidden }));
   }
 
-  /** Frees the geometry the worker retains for rebuilding. */
+  /**
+   * Frees the worker with the geometry it retains and its WASM heap. A new worker is created lazily
+   * by the next parse. Requests still in flight are rejected.
+   */
   release(): void {
-    const message: DwgRequest = { type: 'release' };
-    this.worker?.postMessage(message);
+    this.discard('The DWG data is no longer available');
   }
 
   private start(): Worker {
@@ -40,14 +42,18 @@ export class DwgWorkerClient {
     worker.onmessage = (e: MessageEvent<DwgResponse>) => {
       const response = e.data;
       if ('error' in response) {
-        this.fail(response.error);
+        // A request that failed on its own leaves the worker and its retained drawing usable.
+        const failed = this.pending.get(response.id);
+        this.pending.delete(response.id);
+        failed?.reject(new Error(response.error));
         return;
       }
       const waiting = this.pending.get(response.id);
       this.pending.delete(response.id);
       waiting?.resolve({ result: response.result, hasSegments: response.hasSegments });
     };
-    worker.onerror = (e) => this.fail(e.message || 'The worker raised an error');
+    worker.onerror = (e) => this.discard(e.message || 'The worker raised an error');
+    worker.onmessageerror = () => this.discard('The worker sent an unreadable message');
     return worker;
   }
 
@@ -61,8 +67,8 @@ export class DwgWorkerClient {
     });
   }
 
-  /** A worker that reported a failure is discarded, as its WASM state may be corrupt. */
-  private fail(message: string): void {
+  /** Terminates the worker and rejects every pending request. Used when the worker itself failed. */
+  private discard(message: string): void {
     this.worker?.terminate();
     this.worker = null;
     const waiting = [...this.pending.values()];
