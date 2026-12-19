@@ -21,7 +21,8 @@ export class TextTool extends BaseTool {
 
   constructor(ctx: ToolContext) {
     super(ctx);
-    void loadFont();
+    // Preload only: placeAsync reports a load failure when the user places text.
+    loadFont().catch(() => {});
     this.textarea = document.getElementById('text-input') as HTMLTextAreaElement | null;
     this.overlay = new TextareaOverlay({
       elementId: 'text-input',
