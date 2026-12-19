@@ -119,11 +119,12 @@ test.describe('DWG import', () => {
     expect(errors).toEqual([]);
   });
 
-  test('example_2018.dwg: changing the gap tolerance rebuilds in the worker', async ({ page }) => {
+  test('TS1.dwg: changing the gap tolerance rebuilds in the worker', async ({ page }) => {
     test.setTimeout(60000);
     const errors = collectErrors(page);
     await gotoAndCloseModal(page);
-    await dropDwg(page, 'example_2018.dwg');
+    // With the widest tolerance TS1 gains a shape (6 become 7), so the listing changes.
+    await dropDwg(page, 'TS1.dwg');
     await expect(page.locator('#dxf-import-modal')).toBeVisible({ timeout: 30000 });
 
     const layers = page.locator('#dxf-import-layers');

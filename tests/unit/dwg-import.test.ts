@@ -166,7 +166,7 @@ describe('convertDwgDatabase: angle units (ARC is radians → degrees)', () => {
               entities: [
                 {
                   type: 'LWPOLYLINE', layer: '0', handle: '10', ownerBlockRecordSoftId: '0',
-                  transparencyType: 0, flag: 1, elevation: 0, vertices: square,
+                  transparencyType: 0, flag: 512, elevation: 0, vertices: square,
                 },
               ],
             },
@@ -212,8 +212,9 @@ describe('DWG layer attributes', () => {
 
   it('reads all four corners of a closed shape from older formats', () => {
     for (const file of ['example_r14.dwg', 'example_2000.dwg', 'example_2018.dwg']) {
+      // The shape may be an outer ring or the hole of a larger closed polyline around it.
       const ring = loadResult(file).result.polygons
-        .map((p) => p.outer)
+        .flatMap((p) => [p.outer, ...p.holes])
         .find((r) => r.some((v) => v.x === 1_945_932 && v.y === -4_029_762));
       expect(ring, file).toHaveLength(4);
     }
@@ -250,5 +251,49 @@ describe('DWG layer colors', () => {
       { tables: { BLOCK_RECORD: { entries: [] }, LAYER: { entries: [entry] } }, entities: [] } as any as DwgDatabase,
     );
     expect(result.layers[0].color).toBe('#123456');
+  });
+});
+
+describe('closed LWPOLYLINE flag', () => {
+  const square = [
+    { x: 0, y: 0, bulge: 0, id: 0 }, { x: 10, y: 0, bulge: 0, id: 1 },
+    { x: 10, y: 10, bulge: 0, id: 2 }, { x: 0, y: 10, bulge: 0, id: 3 },
+  ];
+  const importWithFlag = (flag: number) => convertDwgDatabase({
+    tables: { BLOCK_RECORD: { entries: [] }, LAYER: { entries: [] } },
+    entities: [{
+      type: 'LWPOLYLINE', layer: '0', handle: '1', ownerBlockRecordSoftId: '0',
+      transparencyType: 0, flag, elevation: 0, vertices: square,
+    }],
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  } as any as DwgDatabase);
+
+  it('is bit 512 in DWG, also with the bulge bit set (528)', () => {
+    for (const flag of [512, 528, 1536]) {
+      const result = importWithFlag(flag);
+      expect(result.polygons, `flag ${flag}`).toHaveLength(1);
+      expect(result.openPaths, `flag ${flag}`).toEqual([]);
+    }
+  });
+
+  it('is not bit 1, which only says that the polyline has an extrusion direction', () => {
+    for (const flag of [0, 1, 16]) {
+      const result = importWithFlag(flag);
+      expect(result.polygons, `flag ${flag}`).toHaveLength(0);
+      expect(result.openPaths?.map((p) => p.points.length), `flag ${flag}`).toEqual([4]);
+    }
+  });
+
+  it('turns every closed polyline of a real drawing into a shape', () => {
+    const { db } = loadResult('example_2000.dwg');
+    const closed = db.entities.filter((e) => e.type === 'LWPOLYLINE'
+      && ((e as { flag: number }).flag & 512) !== 0
+      && ((e as { vertices?: unknown[] }).vertices?.length ?? 0) >= 3);
+    expect(closed.length).toBeGreaterThan(0);
+
+    const result = convertDwgDatabase({ ...db, entities: closed });
+    expect(result.polygons.length).toBeGreaterThan(0);
+    expect(result.ignoredCounts['OPEN_PATHS']).toBeUndefined();
+    expect(result.openPaths).toEqual([]);
   });
 });

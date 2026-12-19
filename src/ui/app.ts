@@ -1378,6 +1378,7 @@ export class App {
     const formatIgnoredType = (type: string) => {
       if (type === 'DROPPED_DEGENERATE') return 'degenerate shapes';
       if (type === 'OPEN_PATHS') return 'open line/arc paths';
+      if (type === 'LARGE_LINE_GROUPS') return 'large groups of lines not searched for closed shapes';
       if (type === 'REFERENCE_ONLY') return 'outlines of hatches, solids, dimensions and leaders';
       if (type === 'MISSING_BLOCK') return 'references to missing blocks';
       if (type === 'NESTED_TOO_DEEP') return 'blocks nested too deeply or recursively';
