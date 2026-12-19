@@ -4,6 +4,7 @@ import { ARROW_HALF_ANGLE, layoutDimension, type DimStyle } from '../core/dimens
 import { arrangeDimLabels } from '../core/dimension-labels';
 import { CHAR_ASPECT, LINE_RATIO } from '../core/annotation-layout';
 import { DxfDocument } from './document';
+import { ringToArcVertices } from './arc-fit';
 
 function umToMm(v: number): number { return v / 1000; }
 
@@ -45,6 +46,8 @@ export interface DxfExportOptions {
   includeAnnotations?: boolean;
   includeDimensions?: boolean;
   displayUnit?: 'mm' | 'um';
+  /** Write circular runs as LWPOLYLINE bulge arcs instead of straight segments. Default true. */
+  arcs?: boolean;
 }
 
 function roundPoint(p: Point): Point {
@@ -86,6 +89,7 @@ export function exportDxf(
   }
 
   const doc = new DxfDocument();
+  const arcs = options.arcs !== false;
 
   const apertureNames = new Set(allLayers.filter((l) => l.isAperture).map((l) => l.name));
   const layerMap = new Map(allLayers.map((l) => [l.name, l]));
@@ -93,8 +97,8 @@ export function exportDxf(
     if (options.aperturesOnly && !apertureNames.has(poly.layer)) continue;
     // Hidden layers are not exported (consistent with the PDF exporter).
     if (layerMap.get(poly.layer)?.visible === false) continue;
-    writeLwPolyline(doc, poly.outer, poly.layer, true);
-    for (const hole of poly.holes) writeLwPolyline(doc, hole, poly.layer, true);
+    writeLwPolyline(doc, poly.outer, poly.layer, true, arcs);
+    for (const hole of poly.holes) writeLwPolyline(doc, hole, poly.layer, true, arcs);
   }
   if (options.includeAnnotations !== false) {
     for (const ann of annotations) {
@@ -131,11 +135,15 @@ export function exportDxf(
   return doc.serialize(allLayers);
 }
 
-function writeLwPolyline(doc: DxfDocument, ring: Ring, layer: string, closed: boolean): void {
+function writeLwPolyline(doc: DxfDocument, ring: Ring, layer: string, closed: boolean, arcs: boolean): void {
   const add = doc.addEntity('LWPOLYLINE', layer, 'AcDbPolyline');
-  add([90, ring.length], [70, closed ? 1 : 0]);
-  for (const p of ring) {
-    add([10, umToMm(p.x).toFixed(6)], [20, umToMm(-p.y).toFixed(6)]);
+  const verts = arcs && closed
+    ? ringToArcVertices(ring)
+    : ring.map((p) => ({ x: p.x, y: -p.y, bulge: 0 }));
+  add([90, verts.length], [70, closed ? 1 : 0]);
+  for (const v of verts) {
+    add([10, umToMm(v.x).toFixed(6)], [20, umToMm(v.y).toFixed(6)]);
+    if (v.bulge !== 0) add([42, v.bulge.toFixed(9)]);
   }
 }
 

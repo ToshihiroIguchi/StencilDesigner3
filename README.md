@@ -231,7 +231,7 @@ On Linux, open the port if you share the app and a firewall is active
 | **Editing** | Move, Duplicate / Array dialog (nx × ny grid with pitch), Clipboard operations (Cut, Copy, Paste, Duplicate), Delete |
 | **Annotations / Dimensions** | Interactive linear dimensions (horizontal & vertical with smart anchors tracking geometry), Centerlines between parallel edges, Leader arrows, Text notes (exported to DXF as MTEXT), Distance measurement tool |
 | **Boolean ops** | Union (merge), Difference (subtract) via Clipper-lib |
-| **DXF I/O** | Import LWPOLYLINE / LINE entities from DXF; export all shapes as LWPOLYLINE and text notes as MTEXT |
+| **DXF I/O** | Import LWPOLYLINE / LINE entities from DXF; export all shapes as LWPOLYLINE (circular runs such as circles, fillets and imported arcs are written as bulge arcs, detected within a 2 µm tolerance; other edges stay straight) and text notes as MTEXT |
 | **DWG import** | Import DWG drawings (LINE / LWPOLYLINE / POLYLINE / ARC / CIRCLE / ELLIPSE / SPLINE, plus INSERT / MINSERT block expansion) via the bundled GNU LibreDWG (WebAssembly), decoded off the main thread in a Web Worker |
 | **PDF export** | Vector A4 / A3 review drawing (standard scale, aperture fills, title block, dimensions, notes, Japanese font embedding via Noto Sans JP) and 1:1 artwork |
 | **DRC** | Minimum aperture check (narrowest passage width), minimum spacing check, overlap detection, minimum aperture area, minimum corner angle |
@@ -374,7 +374,7 @@ Supported entities: `LINE`, `LWPOLYLINE`, `POLYLINE`, `ARC`, `CIRCLE`, `ELLIPSE`
 Choose **Import DWG…** from the File menu (or drop a `.dwg` file). DWG files are decoded by the bundled GNU LibreDWG (WebAssembly) in a Web Worker, so the UI stays responsive on large drawings. Supported entities: `LINE`, `LWPOLYLINE`, `POLYLINE` (2D / 3D), `ARC`, `CIRCLE`, `ELLIPSE`, `SPLINE`, and `INSERT` / `MINSERT` block references (recursively expanded). `TEXT`, `MTEXT` and block attributes become text notes. `HATCH` boundaries, `SOLID`, `TRACE`, `LEADER` and `DIMENSION` drawings are imported as reference lines only, never as shapes (dimension values as text notes). Unsupported entity types, missing blocks and over-nested blocks are skipped and reported. All geometry is converted to integer-µm polygons through the same pipeline as DXF.
 
 #### Export DXF
-Choose **Export DXF** from the File menu to download shapes as `LWPOLYLINE` entities and notes as `MTEXT` entities on their corresponding layers. The file uses the AutoCAD 2007 format (`AC1021`, UTF-8). (DWG export is not supported.)
+Choose **Export DXF** from the File menu to download shapes as `LWPOLYLINE` entities (circular runs such as circles, fillets and imported arcs are written as bulge arcs, detected within a 2 µm tolerance; all other edges stay straight) and notes as `MTEXT` entities on their corresponding layers. The file uses the AutoCAD 2007 format (`AC1021`, UTF-8). (DWG export is not supported.)
 
 #### Export as PDF
 Choose **Export as PDF…** from the File menu and pick the output and paper size (A4 or A3). The page orientation is automatic, and the dialog remembers the last choices.
@@ -699,6 +699,7 @@ src/
 │   ├── exporter.ts       — Polygon[] → DXF LWPOLYLINE / MTEXT text
 │   ├── aci.ts            — AutoCAD Color Index (ACI) lookup table
 │   ├── encoding.ts       — DXF text decoding (UTF-8 / legacy code pages)
+│   ├── arc-fit.ts        — Export-time circular arc detection (LWPOLYLINE bulges)
 │   ├── endpoint-index.ts — Nearest free line end search for chaining
 │   ├── layer-table.ts    — Minimal DXF LAYER table reader
 │   └── mtext.ts          — MTEXT / TEXT content decoding
