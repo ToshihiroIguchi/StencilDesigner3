@@ -33,7 +33,7 @@ function lShape(id = 'l'): Polygon {
 }
 
 // Explicit thresholds so tests are independent of DEFAULT_DRC_CONFIG changes
-const cfg = { minApertureUm: 200, minSpacingUm: 150, checkIslands: false, minAreaUm2: 0, minCornerAngleDeg: 0 };
+const cfg = { minApertureUm: 200, minSpacingUm: 150, minAreaUm2: 0, minCornerAngleDeg: 0 };
 
 describe('DRC aperture check', () => {
   it('passes for a rectangle larger than min aperture', () => {
@@ -133,27 +133,6 @@ function holed(id = 'h'): Polygon {
   };
 }
 
-describe('DRC island check', () => {
-  const on = { ...cfg, checkIslands: true };
-  it('reports one warning per polygon with holes, located in the first hole', () => {
-    const errs = runDrc([holed()], [apertureLayer], on);
-    const isl = errs.filter((e) => e.message.startsWith('Island'));
-    expect(isl).toHaveLength(1);
-    expect(isl[0].message).toBe('Island: 2 holes leave unsupported material');
-    expect(isl[0].severity).toBe('warning');
-    expect(isl[0].loc).toEqual({ x: 200, y: 200 });
-  });
-  it('does not flag solid shapes', () => {
-    expect(runDrc([rect(0, 0, 1000, 1000)], [apertureLayer], on)).toHaveLength(0);
-  });
-  it('can be switched off', () => {
-    expect(runDrc([holed()], [apertureLayer], cfg).filter((e) => e.message.startsWith('Island'))).toHaveLength(0);
-  });
-  it('is on by default', () => {
-    expect(DEFAULT_DRC_CONFIG.checkIslands).toBe(true);
-  });
-});
-
 describe('DRC minimum area', () => {
   it('flags small shapes with mm\u00b2 formatting', () => {
     const errs = runDrc([rect(0, 0, 500, 500)], [apertureLayer], { ...cfg, minAreaUm2: 1_000_000 }, 'mm');
@@ -209,16 +188,20 @@ describe('DRC sharp corners', () => {
 });
 
 describe('DRC error budget', () => {
-  it('many island findings do not suppress spacing findings', () => {
+  it('many sharp-corner findings do not suppress spacing findings', () => {
     const shapes: Polygon[] = [];
     for (let i = 0; i < 40; i++) {
       const dx = i * 5000;
-      shapes.push({ ...holed('h' + i), outer: holed().outer.map((p) => ({ x: p.x + dx, y: p.y })),
-        holes: holed().holes.map((h) => h.map((p) => ({ x: p.x + dx, y: p.y }))) });
+      shapes.push({
+        id: 't' + i,
+        outer: [{ x: dx, y: 0 }, { x: dx + 1000, y: 0 }, { x: dx + 1000, y: 200 }],
+        holes: [],
+        layer: '0',
+      });
     }
     shapes.push(rect(-2000, 0, -1900, 1000, 'a'), rect(-1800, 0, -1700, 1000, 'b'));
-    const errs = runDrc(shapes, [apertureLayer], { ...cfg, minApertureUm: 10, checkIslands: true });
-    expect(errs.filter((e) => e.message.startsWith('Island')).length).toBeLessThanOrEqual(10);
+    const errs = runDrc(shapes, [apertureLayer], { ...cfg, minApertureUm: 10, minCornerAngleDeg: 30 });
+    expect(errs.filter((e) => e.message.startsWith('Sharp')).length).toBeLessThanOrEqual(10);
     expect(errs.some((e) => e.message.startsWith('Spacing'))).toBe(true);
   });
 });

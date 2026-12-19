@@ -7,8 +7,6 @@ import { BoxIndex } from './box-index';
 export interface DrcConfig {
   minApertureUm: number;
   minSpacingUm: number;
-  /** Warn about material enclosed by holes (it falls out of a cut stencil). */
-  checkIslands: boolean;
   /** Minimum aperture area in µm²; 0 disables the check. */
   minAreaUm2: number;
   /** Minimum aperture corner angle in degrees; 0 disables the check. */
@@ -18,7 +16,6 @@ export interface DrcConfig {
 export const DEFAULT_DRC_CONFIG: DrcConfig = {
   minApertureUm: 30,
   minSpacingUm: 30,
-  checkIslands: true,
   minAreaUm2: 0,
   minCornerAngleDeg: 0,
 };
@@ -38,7 +35,6 @@ function bboxClearance(a: Bbox, b: Bbox): number {
 // Each rule category has its own budget so one noisy rule cannot starve the others.
 const MAX_APERTURE_ERRORS = 10;
 const MAX_SPACING_ERRORS = 20;
-const MAX_ISLAND_ERRORS = 10;
 const MAX_AREA_ERRORS = 10;
 const MAX_CORNER_ERRORS = 10;
 
@@ -134,32 +130,6 @@ export function runDrc(
           loc,
         });
       }
-    }
-  }
-
-  // Island check: material enclosed by a hole is unsupported in a cut stencil
-  if (config.checkIslands) {
-    let count = 0;
-    for (const { shape } of items) {
-      if (count >= MAX_ISLAND_ERRORS) break;
-      if (shape.holes.length === 0) continue;
-      count++;
-      // A loop rather than Math.min(...spread): imported rings can be too long for the call stack.
-      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-      for (const p of shape.holes[0]) {
-        if (p.x < minX) minX = p.x;
-        if (p.x > maxX) maxX = p.x;
-        if (p.y < minY) minY = p.y;
-        if (p.y > maxY) maxY = p.y;
-      }
-      const loc = { x: Math.round((minX + maxX) / 2), y: Math.round((minY + maxY) / 2) };
-      const n = shape.holes.length;
-      errors.push({
-        shapeId: shape.id,
-        message: `Island: ${n} ${n === 1 ? 'hole leaves' : 'holes leave'} unsupported material`,
-        severity: 'warning',
-        loc,
-      });
     }
   }
 

@@ -169,14 +169,11 @@ export class App {
       this.drcConfig = {
         minApertureUm: prefs.drcMinApertureUm,
         minSpacingUm: prefs.drcMinSpacingUm,
-        checkIslands: prefs.drcCheckIslands !== false,
         minAreaUm2: prefs.drcMinAreaUm2 ?? 0,
         minCornerAngleDeg: prefs.drcMinCornerAngleDeg ?? 0,
       };
-      const isleInput = document.getElementById('drc-check-islands') as HTMLInputElement | null;
       const areaInput = document.getElementById('drc-min-area') as HTMLInputElement | null;
       const cornerInput = document.getElementById('drc-min-corner') as HTMLInputElement | null;
-      if (isleInput) isleInput.checked = this.drcConfig.checkIslands;
       if (areaInput) areaInput.value = UnitConverter.formatArea(this.drcConfig.minAreaUm2, this.history.state.displayUnit);
       if (cornerInput) cornerInput.value = String(this.drcConfig.minCornerAngleDeg);
       const aInput = document.getElementById('drc-min-aperture') as HTMLInputElement | null;

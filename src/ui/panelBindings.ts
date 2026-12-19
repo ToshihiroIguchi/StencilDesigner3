@@ -226,12 +226,6 @@ export function bindPanelInputs(deps: PanelBindingsDeps): void {
     }
   });
 
-  const drcIslandsInput = document.getElementById('drc-check-islands') as HTMLInputElement | null;
-  drcIslandsInput?.addEventListener('change', () => {
-    deps.setDrcConfig({ ...deps.getDrcConfig(), checkIslands: drcIslandsInput.checked });
-    savePrefs({ drcCheckIslands: drcIslandsInput.checked }).catch(() => {});
-    deps.requestRender();
-  });
   const drcAreaInput = document.getElementById('drc-min-area') as HTMLInputElement | null;
   drcAreaInput?.addEventListener('change', () => {
     const v = UnitConverter.parseArea(drcAreaInput.value, deps.history.state.displayUnit);
