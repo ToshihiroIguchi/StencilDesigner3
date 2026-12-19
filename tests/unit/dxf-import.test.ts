@@ -324,3 +324,103 @@ describe('importDxf — duplicate ring deduplication', () => {
     expect(polygons[0].holes).toHaveLength(0);
   });
 });
+
+// ---- ARC angle units, OCS extrusion, units, hidden counting -----------------
+
+function line(x1: number, y1: number, x2: number, y2: number): string {
+  return `0\nLINE\n8\n0\n10\n${x1}\n20\n${y1}\n11\n${x2}\n21\n${y2}`;
+}
+
+function arc(cx: number, cy: number, r: number, a0: number, a1: number, extZ?: number): string {
+  const ext = extZ === undefined ? '' : `\n210\n0\n220\n0\n230\n${extZ}`;
+  return `0\nARC\n8\n0\n10\n${cx}\n20\n${cy}\n40\n${r}\n50\n${a0}\n51\n${a1}${ext}`;
+}
+
+function withHeader(vars: string, entities: string): string {
+  return [
+    '0\nSECTION\n2\nHEADER', vars, '0\nENDSEC',
+    '0\nSECTION\n2\nENTITIES', entities, '0\nENDSEC', '0\nEOF',
+  ].join('\n');
+}
+
+function bounds(poly: { outer: Array<{ x: number; y: number }> }) {
+  const xs = poly.outer.map((p) => p.x);
+  const ys = poly.outer.map((p) => p.y);
+  return { x0: Math.min(...xs), x1: Math.max(...xs), y0: Math.min(...ys), y1: Math.max(...ys) };
+}
+
+describe('importDxf - ARC', () => {
+  it('quarter arc 0..90 deg with two LINEs closes into one pie polygon', async () => {
+    const dxf = wrapEntities([arc(0, 0, 10, 0, 90), line(0, 10, 0, 0), line(0, 0, 10, 0)].join('\n'));
+    const r = await importDxf(dxf);
+    expect(r.polygons).toHaveLength(1);
+    expect(r.openPaths ?? []).toHaveLength(0);
+    const b = bounds(r.polygons[0]);
+    expect(b.x0 + 0).toBeCloseTo(0); expect(b.x1).toBe(10000);
+    expect(b.y0).toBe(-10000); expect(b.y1 + 0).toBeCloseTo(0);
+  });
+
+  it('wrap-around arc 270..90 deg closes with a chord', async () => {
+    const dxf = wrapEntities([arc(0, 0, 10, 270, 90), line(0, 10, 0, -10)].join('\n'));
+    const r = await importDxf(dxf);
+    expect(r.polygons).toHaveLength(1);
+    expect(r.openPaths ?? []).toHaveLength(0);
+    const b = bounds(r.polygons[0]);
+    expect(b.x0 + 0).toBeCloseTo(0); expect(b.x1).toBe(10000);
+  });
+
+  it('ARC with extrusion z=-1 is mirrored in x', async () => {
+    const dxf = wrapEntities([arc(0, 0, 10, 0, 90, -1), line(0, 10, 0, 0), line(0, 0, -10, 0)].join('\n'));
+    const r = await importDxf(dxf);
+    expect(r.polygons).toHaveLength(1);
+    expect(r.openPaths ?? []).toHaveLength(0);
+    const b = bounds(r.polygons[0]);
+    expect(b.x0).toBe(-10000); expect(b.x1 + 0).toBeCloseTo(0);
+  });
+
+  it('closed LWPOLYLINE with extrusion z=-1 is mirrored in x', async () => {
+    const poly = '0\nLWPOLYLINE\n8\n0\n70\n1\n90\n3\n10\n0\n20\n0\n10\n10\n20\n0\n10\n10\n20\n10\n210\n0\n220\n0\n230\n-1';
+    const r = await importDxf(wrapEntities(poly));
+    expect(r.polygons).toHaveLength(1);
+    const b = bounds(r.polygons[0]);
+    expect(b.x0).toBe(-10000); expect(b.x1 + 0).toBeCloseTo(0);
+  });
+});
+
+describe('importDxf - units', () => {
+  const sq = lwpoly([{ x: 0, y: 0 }, { x: 1, y: 0 }, { x: 1, y: 1 }, { x: 0, y: 1 }]);
+
+  it('declared $INSUNITS is not flagged as assumed', async () => {
+    const r = await importDxf(withHeader('9\n$INSUNITS\n70\n1', sq));
+    expect(r.unitName).toBe('in');
+    expect(r.unitAssumed).toBe(false);
+  });
+
+  it('unitless drawing with $MEASUREMENT=0 assumes inches', async () => {
+    const r = await importDxf(withHeader('9\n$INSUNITS\n70\n0\n9\n$MEASUREMENT\n70\n0', sq));
+    expect(r.unitName).toBe('in');
+    expect(r.scale).toBe(25400);
+    expect(r.unitAssumed).toBe(true);
+  });
+
+  it('missing units and measurement assume mm', async () => {
+    const r = await importDxf(wrapEntities(sq));
+    expect(r.unitName).toBe('mm');
+    expect(r.unitAssumed).toBe(true);
+  });
+
+  it('$MEASUREMENT=1 assumes mm', async () => {
+    const r = await importDxf(withHeader('9\n$MEASUREMENT\n70\n1', sq));
+    expect(r.unitName).toBe('mm');
+    expect(r.unitAssumed).toBe(true);
+  });
+});
+
+describe('importDxf - hidden count', () => {
+  it('counts each hidden entity once, including unsupported ones', async () => {
+    const hiddenLine = '0\nLINE\n8\n0\n60\n1\n10\n0\n20\n0\n11\n5\n21\n0';
+    const hiddenPoint = '0\nPOINT\n8\n0\n60\n1\n10\n1\n20\n1';
+    const r = await importDxf(wrapEntities([hiddenLine, hiddenPoint].join('\n')));
+    expect(r.hiddenCount).toBe(2);
+  });
+});

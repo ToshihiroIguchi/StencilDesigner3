@@ -1,6 +1,6 @@
 import type { AppState } from '../types';
 import {
-  listDocs, loadDoc, saveDoc, createDoc, deleteDoc, renameDoc, getStorageEstimate, uniqueDocName,
+  listDocs, loadDoc, writeDoc, createDoc, migrateStateWithStats, CURRENT_SCHEMA_VERSION, deleteDoc, renameDoc, getStorageEstimate, uniqueDocName,
 } from '../state/docStore';
 import { showMessageModal } from './modals';
 
@@ -33,6 +33,9 @@ export function validateProjectJson(raw: unknown): void {
     throw new Error('Invalid project file');
   }
   const o = raw as Record<string, unknown>;
+  if (typeof o.schemaVersion === 'number' && o.schemaVersion > CURRENT_SCHEMA_VERSION) {
+    throw new Error('This file was created by a newer version of the application and cannot be opened. Please update the application.');
+  }
   if (o.shapes !== undefined && !Array.isArray(o.shapes)) throw new Error('Invalid project file: shapes must be an array');
   if (o.layers !== undefined && !Array.isArray(o.layers)) throw new Error('Invalid project file: layers must be an array');
   if (o.shapes === undefined && o.layers === undefined) throw new Error('Invalid project file: no shapes or layers');
@@ -202,13 +205,22 @@ export async function importProjectFile(
     const docs = await listDocs();
     const baseName = file.name.replace(/\.(sd3|stencil|json)$/i, '');
     const meta = await createDoc(uniqueDocName(docs, baseName));
+    let droppedShapes = 0;
     try {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      await saveDoc(meta.id, raw as any);
+      const migrated = migrateStateWithStats(raw as Partial<AppState>);
+      droppedShapes = migrated.droppedShapes;
+      // writeDoc leaves the global dirty flag alone, so openDoc still saves the outgoing document's edits.
+      await writeDoc(meta.id, migrated.state);
       await openDoc(meta.id);
     } catch (err) {
       await deleteDoc(meta.id).catch(() => undefined);
       throw err;
+    }
+    if (droppedShapes > 0) {
+      await showMessageModal({
+        title: 'Import Project',
+        message: `${droppedShapes} shape(s) in the file were damaged or degenerate and could not be imported.`,
+      });
     }
   } catch (e) {
     await showMessageModal({ title: 'Import Project', message: `Import failed: ${e}` });

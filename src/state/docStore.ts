@@ -1,8 +1,8 @@
 import { dedupePoints } from '../core/reference';
-import type { AppState, Dimension, DimensionAnchor, ReferenceLine } from '../types';
+import type { AppState, Dimension, DimensionAnchor, Point, ReferenceLine } from '../types';
 import { createDefaultState, defaultLayers, REGMARK_LAYER, DIMENSIONS_LAYER, newId } from '../types';
 import { vertex } from '../core/vertex';
-import { normalizeAll } from '../normalize';
+import { normalizeAllWithStats } from '../normalize';
 import localforage from 'localforage';
 
 const DOC_LIST_KEY = 'doc_list';
@@ -51,32 +51,53 @@ export async function listDocs(): Promise<DocMetadata[]> {
 }
 
 export async function loadDoc(id: string): Promise<AppState | null> {
+  return (await loadDocWithStats(id))?.state ?? null;
+}
+
+/** Like loadDoc, but also reports how many unusable shapes were dropped while loading. */
+export async function loadDocWithStats(id: string): Promise<MigrationResult | null> {
   const raw = await localforage.getItem<unknown>(`doc:${id}`);
   if (!raw) return null;
-  return migrateState(raw as Partial<AppState>);
+  const result = migrateStateWithStats(raw as Partial<AppState>);
+  if (result.droppedShapes > 0) {
+    console.warn(`loadDoc: ${result.droppedShapes} unusable shape(s) were dropped from document ${id}`);
+  }
+  return result;
+}
+
+/**
+ * Writes a document blob and updates its list entry. Never touches the dirty flag, so it is safe
+ * for writing a document that is not the one being edited. Returns false when the doc no longer exists.
+ */
+async function writeDocBlob(id: string, snapshot: AppState): Promise<boolean> {
+  // Skip docs that no longer exist (e.g. deleted while still current) so no orphan blob is resurrected.
+  const listBefore = await listDocs();
+  if (!listBefore.some((d) => d.id === id)) return false;
+  await localforage.setItem(`doc:${id}`, snapshot);
+  await withListLock(async () => {
+    const list = await listDocs();
+    const idx = list.findIndex((d) => d.id === id);
+    if (idx >= 0) {
+      list[idx].lastModified = Date.now();
+      list[idx].sizeBytes = JSON.stringify(snapshot).length;
+      await setList(list);
+    }
+  });
+  return true;
+}
+
+/** Writes a document other than the one being edited, leaving the global dirty flag untouched. */
+export async function writeDoc(id: string, state: AppState): Promise<void> {
+  await writeDocBlob(id, JSON.parse(JSON.stringify(state)) as AppState);
 }
 
 export async function saveDoc(id: string, state: AppState): Promise<void> {
+  // The snapshot and the flag reset happen at the same synchronous point, so an edit made
+  // during any later await re-sets the flag and is not lost.
   const snapshot = JSON.parse(JSON.stringify(state)) as AppState;
-  // Skip docs that no longer exist (e.g. deleted while still current) so no orphan blob is resurrected.
-  const listBefore = await listDocs();
-  if (!listBefore.some((d) => d.id === id)) {
-    isDirty = false;
-    return;
-  }
-  // Clear the flag before the async write: edits made during the await re-set it and are not lost.
   isDirty = false;
   try {
-    await localforage.setItem(`doc:${id}`, snapshot);
-    await withListLock(async () => {
-      const list = await listDocs();
-      const idx = list.findIndex((d) => d.id === id);
-      if (idx >= 0) {
-        list[idx].lastModified = Date.now();
-        list[idx].sizeBytes = JSON.stringify(snapshot).length;
-        await setList(list);
-      }
-    });
+    await writeDocBlob(id, snapshot);
   } catch (e) {
     isDirty = true;
     throw e;
@@ -223,10 +244,90 @@ function sanitizeReferences(raw: unknown): ReferenceLine[] {
   return result;
 }
 
-function migrateState(s: Partial<AppState>): AppState {
+/** Newest schema this build can read. */
+export const CURRENT_SCHEMA_VERSION = 8;
+
+function cleanRing(raw: unknown): Array<{ x: number; y: number; id?: string }> {
+  if (!Array.isArray(raw)) return [];
+  const out: Array<{ x: number; y: number; id?: string }> = [];
+  for (const p of raw as Array<{ x?: unknown; y?: unknown; id?: unknown } | null>) {
+    if (!p || typeof p.x !== 'number' || typeof p.y !== 'number') continue;
+    if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) continue;
+    const pt: { x: number; y: number; id?: string } = { x: Math.round(p.x), y: Math.round(p.y) };
+    if (typeof p.id === 'string' && p.id) pt.id = p.id;
+    out.push(pt);
+  }
+  return out;
+}
+
+/**
+ * Imported files are untrusted: repairs shape structure (missing holes, non-finite or fractional
+ * coordinates) so that normalization does not have to throw. Shapes without a usable outline are dropped.
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function sanitizeShapes(raw: unknown): any[] {
+  if (!Array.isArray(raw)) return [];
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const out: any[] = [];
+  for (const shape of raw as Array<Record<string, unknown> | null>) {
+    if (!shape || typeof shape !== 'object') continue;
+    const outer = cleanRing(shape.outer);
+    if (outer.length < 3) continue;
+    const holes = Array.isArray(shape.holes) ? (shape.holes as unknown[]).map(cleanRing) : [];
+    out.push({ ...shape, outer, holes });
+  }
+  return out;
+}
+
+function roundPoint(p: unknown): Point | undefined {
+  const q = p as { x?: unknown; y?: unknown } | null;
+  if (!q || typeof q.x !== 'number' || typeof q.y !== 'number') return undefined;
+  if (!Number.isFinite(q.x) || !Number.isFinite(q.y)) return undefined;
+  return { x: Math.round(q.x), y: Math.round(q.y) };
+}
+
+function roundAnchor(a: DimensionAnchor): DimensionAnchor {
+  if (a.kind === 'free') return { ...a, point: roundPoint(a.point) ?? { x: 0, y: 0 } };
+  return { ...a, cachedPoint: roundPoint(a.cachedPoint) ?? { x: 0, y: 0 } };
+}
+
+function sanitizeDimensions(raw: unknown): Dimension[] {
+  if (!Array.isArray(raw)) return [];
+  return (raw as Dimension[])
+    .filter((d) => d && typeof d === 'object' && d.anchor1 && d.anchor2)
+    .map((d) => ({
+      ...d,
+      anchor1: roundAnchor(d.anchor1),
+      anchor2: roundAnchor(d.anchor2),
+      offset: Number.isFinite(d.offset) ? Math.round(d.offset) : 0,
+    }));
+}
+
+function sanitizeAnnotations(raw: unknown): AppState['annotations'] {
+  if (!Array.isArray(raw)) return [];
+  return (raw as AppState['annotations']).filter((a) => a && typeof a === 'object').map((a) => ({
+    ...a,
+    origin: roundPoint(a.origin) ?? { x: 0, y: 0 },
+    heightUm: Number.isFinite(a.heightUm) ? Math.round(a.heightUm) : 5000,
+  }));
+}
+
+export interface MigrationResult {
+  state: AppState;
+  /** Shapes that could not be repaired or normalized and are missing from the state. */
+  droppedShapes: number;
+}
+
+/** Brings a stored or imported document up to the current schema and repairs it. */
+export function migrateStateWithStats(s: Partial<AppState>): MigrationResult {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const v = (s as any).schemaVersion ?? 1;
-  let state: Partial<AppState> = s;
+  const rawShapeCount = Array.isArray(s.shapes) ? s.shapes.length : 0;
+  let state: Partial<AppState> = {
+    ...s,
+    shapes: sanitizeShapes(s.shapes),
+    layers: Array.isArray(s.layers) ? s.layers : defaultLayers(),
+  };
 
   if (v < 2) {
     state = {
@@ -311,9 +412,9 @@ function migrateState(s: Partial<AppState>): AppState {
   const finalState = {
     ...(state as AppState),
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    dimensions: (state as any).dimensions ?? [],
+    dimensions: sanitizeDimensions((state as any).dimensions),
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    annotations: (state as any).annotations ?? [],
+    annotations: sanitizeAnnotations((state as any).annotations),
     references: sanitizeReferences(state.references),
     showReferences: state.showReferences ?? true,
   };
@@ -348,7 +449,7 @@ function migrateState(s: Partial<AppState>): AppState {
   finalState.annotations = (finalState.annotations as any[]).map(fixLayer) as typeof finalState.annotations;
 
   finalState.references = finalState.references.map(fixLayer);
-  finalState.shapes = normalizeAll(finalState.shapes);
+  finalState.shapes = normalizeAllWithStats(finalState.shapes).polygons;
 
-  return finalState;
+  return { state: finalState, droppedShapes: Math.max(0, rawShapeCount - finalState.shapes.length) };
 }
