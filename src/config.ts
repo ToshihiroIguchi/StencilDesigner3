@@ -10,7 +10,7 @@ export interface AppConfig {
 export const DEFAULT_CONFIG: AppConfig = {
   appName: 'StencilDesigner3',
   tabTitleTemplate: '{docName} - {appName}',
-  defaultFilename: 'stencil',
+  defaultFilename: 'screen-plate',
 };
 
 // The active configuration object referenced across the application

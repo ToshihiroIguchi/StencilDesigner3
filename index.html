@@ -30,7 +30,7 @@
   <span id="doc-name-label" translate="no" class="doc-name-label" title="Click to rename">Untitled</span>
   <input id="dxf-file-input" type="file" accept=".dxf" style="display:none" />
   <input id="dwg-file-input" type="file" accept=".dwg" style="display:none" />
-  <input id="stencil-file-input" type="file" accept=".stencil,.json" style="display:none" />
+  <input id="project-file-input" type="file" accept=".sd3,.stencil,.json" style="display:none" />
 
   <div class="separator"></div>
 
@@ -401,7 +401,7 @@
       </label>
       <div id="dxf-import-bbox" style="color:var(--fg2);font-size:11px">Dimensions: —</div>
     </div>
-    <p style="font-size:12px;margin-bottom:8px">Select layers to import and configure apertures for stencil fabrication:</p>
+    <p style="font-size:12px;margin-bottom:8px">Select layers to import and configure apertures for screen making:</p>
     <div id="dxf-import-layers" style="max-height:220px;overflow-y:auto;border:1px solid var(--border);border-radius:4px;padding:6px;background:var(--bg2)"></div>
     <div style="display:flex;gap:8px;margin-top:12px;justify-content:flex-end">
       <button id="dxf-import-cancel" class="hdr-btn">Cancel</button>
@@ -617,7 +617,7 @@
       <line x1="12" y1="15" x2="12" y2="3"/>
     </svg>
     <p class="drop-overlay-msg">Drop to import</p>
-    <p class="drop-overlay-sub">.dxf &middot; .dwg &middot; .stencil</p>
+    <p class="drop-overlay-sub">.dxf &middot; .dwg &middot; .sd3</p>
   </div>
 </div>
 

@@ -153,7 +153,7 @@ export function downloadDxf(
   layers: Layer[],
   annotations: Annotation[] = [],
   dimensions: Dimension[] = [],
-  filename = 'stencil.dxf',
+  filename = 'screen-plate.dxf',
   unit: 'mm' | 'um' = 'mm'
 ): void {
   const content = exportDxf(polygons, layers, annotations, dimensions, { displayUnit: unit });

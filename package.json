@@ -1,7 +1,7 @@
 {
   "name": "stencil-designer-3",
   "version": "1.7.2",
-  "description": "Browser-based 2D CAD editor for stencil/mask design",
+  "description": "Browser-based 2D CAD editor for screen-printing plate (screen mask) design",
   "license": "GPL-3.0-or-later",
   "type": "module",
   "scripts": {

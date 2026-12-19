@@ -285,8 +285,15 @@ test('Union of separate shapes says so, and a locked layer explains itself', asy
   await expect(page.locator('#footer-notice')).toContainText('locked');
 });
 
-test('a stencil file without shapes or layers is rejected', async ({ page }) => {
+test('a project file without shapes or layers is rejected', async ({ page }) => {
   await open(page);
-  await page.setInputFiles('#stencil-file-input', { name: 'x.stencil', mimeType: 'application/json', buffer: Buffer.from('{}') });
-  await expect(page.locator('#message-modal-msg')).toContainText('Invalid stencil file');
+  await page.setInputFiles('#project-file-input', { name: 'x.stencil', mimeType: 'application/json', buffer: Buffer.from('{}') });
+  await expect(page.locator('#message-modal-msg')).toContainText('Invalid project file');
+});
+
+test('a legacy .stencil project file still opens and .sd3 is accepted', async ({ page }) => {
+  await open(page);
+  await expect(page.locator('#project-file-input')).toHaveAttribute('accept', /\.sd3/);
+  await page.setInputFiles('#project-file-input', { name: 'legacy.stencil', mimeType: 'application/json', buffer: Buffer.from('{"shapes":[],"layers":[]}') });
+  await expect(page).toHaveTitle(/legacy/);
 });

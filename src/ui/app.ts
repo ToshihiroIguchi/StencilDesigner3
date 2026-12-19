@@ -51,7 +51,7 @@ import {
 } from './modals';
 import {
   showFileManager as showFileManagerImpl,
-  importStencilFile as importStencilFileImpl,
+  importProjectFile as importProjectFileImpl,
 } from './fileManager';
 import {
   renderLayerPanel as renderLayerPanelImpl,
@@ -394,7 +394,7 @@ export class App {
       switch (item.dataset.action) {
         case 'new-doc':        void this.newDoc(); break;
         case 'open-doc':       void this.showFileManager(); break;
-        case 'open-from-disk': document.getElementById('stencil-file-input')?.click(); break;
+        case 'open-from-disk': document.getElementById('project-file-input')?.click(); break;
         case 'import-dxf':     void this.importDxf(); break;
         case 'import-dwg':     void this.importDwg(); break;
         case 'export-dxf':     this.exportDxf(); break;
@@ -487,12 +487,12 @@ export class App {
       }
     });
 
-    // Stencil file input (File > Open from Disk…)
-    const stencilFileInput = document.getElementById('stencil-file-input') as HTMLInputElement | null;
-    stencilFileInput?.addEventListener('change', (e) => {
+    // Project file input (File > Open from Disk…)
+    const projectFileInput = document.getElementById('project-file-input') as HTMLInputElement | null;
+    projectFileInput?.addEventListener('change', (e) => {
       const file = (e.target as HTMLInputElement).files?.[0];
       if (file) {
-        void this.importStencilFile(file).then(() => { stencilFileInput.value = ''; });
+        void this.importProjectFile(file).then(() => { projectFileInput.value = ''; });
       }
     });
 
@@ -524,10 +524,10 @@ export class App {
         this.loadDxfFile(file);
       } else if (ext === 'dwg') {
         void this.loadDwgFile(file);
-      } else if (ext === 'stencil' || ext === 'json') {
-        void this.importStencilFile(file);
+      } else if (ext === 'sd3' || ext === 'stencil' || ext === 'json') {
+        void this.importProjectFile(file);
       } else {
-        void this.showMessageModal({ title: 'Import', message: `Unsupported file type: .${ext}\nDrop a .dxf, .dwg or .stencil file.` });
+        void this.showMessageModal({ title: 'Import', message: `Unsupported file type: .${ext}\nDrop a .dxf, .dwg or .sd3 file.` });
       }
     });
   }
@@ -1358,7 +1358,7 @@ export class App {
       // Aperture checkbox
       const apertureLabel = document.createElement('label');
       apertureLabel.style.cssText = 'display:flex;align-items:center;gap:4px;cursor:pointer;font-size:11px;color:var(--fg2,#aaa);flex-shrink:0';
-      apertureLabel.title = 'Mark as aperture layer (DRC-checked & stencil export target)';
+      apertureLabel.title = 'Mark as aperture layer (DRC-checked & export target)';
 
       const apertureCb = document.createElement('input');
       apertureCb.type = 'checkbox';
@@ -1746,7 +1746,7 @@ export class App {
     }
     // For default names (e.g. Untitled), use the configured default filename
     const isUntitled = !this.currentDocName || /^Untitled( \d+)?$/.test(this.currentDocName);
-    const namePrefix = isUntitled ? (config.defaultFilename || 'stencil') : this.currentDocName;
+    const namePrefix = isUntitled ? (config.defaultFilename || 'screen-plate') : this.currentDocName;
     const filename = `${namePrefix}.dxf`;
     downloadDxf(state.shapes, state.layers, state.annotations, state.dimensions, filename, state.displayUnit);
   }
@@ -1767,7 +1767,7 @@ export class App {
     const state = this.history.state;
     // For default names (e.g. Untitled), use the configured default filename
     const isUntitled = !this.currentDocName || /^Untitled( \d+)?$/.test(this.currentDocName);
-    const namePrefix = isUntitled ? (config.defaultFilename || 'stencil') : this.currentDocName;
+    const namePrefix = isUntitled ? (config.defaultFilename || 'screen-plate') : this.currentDocName;
 
     if (settings.type === 'artwork') {
       const result = buildArtworkPdf(state, settings);
@@ -1941,8 +1941,8 @@ export class App {
     }, 10000);
   }
 
-  private importStencilFile(file: File): Promise<void> {
-    return importStencilFileImpl(file, (id) => this.openDoc(id));
+  private importProjectFile(file: File): Promise<void> {
+    return importProjectFileImpl(file, (id) => this.openDoc(id));
   }
 
   private showFileManager(): Promise<void> {
