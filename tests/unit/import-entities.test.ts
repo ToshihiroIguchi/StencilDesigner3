@@ -57,7 +57,7 @@ describe('DWG outlines that are only references', () => {
     const result = convertDwgDatabase(db(
       [{ type: 'DIMENSION', layer: 'D', name: '*D1' }],
       [block('*D1', [
-        { type: 'LWPOLYLINE', layer: '0', flag: 1, vertices: square },
+        { type: 'LWPOLYLINE', layer: '0', flag: 512, vertices: square },
         { type: 'LINE', layer: '0', startPoint: { x: 0, y: 0 }, endPoint: { x: 9, y: 0 } },
         { type: 'MTEXT', layer: '0', text: '9', insertionPoint: { x: 4, y: 1, z: 0 }, textHeight: 1, attachmentPoint: 5 },
         { type: 'POINT', layer: '0' },
@@ -123,7 +123,7 @@ describe('hidden objects', () => {
       { type: 'ATTRIB', handle: '1', layer: 'A', flags: 1, text: text('secret') },
     ],
     [block('B', [
-      { type: 'LWPOLYLINE', layer: '0', flag: 1, vertices: square },
+      { type: 'LWPOLYLINE', layer: '0', flag: 512, vertices: square },
       { type: 'VIEWPORT', layer: '0' },
       insert('missing'),
     ])],

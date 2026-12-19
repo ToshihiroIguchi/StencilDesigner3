@@ -177,8 +177,15 @@ export function showDuplicateModal(
       const ny = parseInt(nyInput.value, 10);
       const pitchX = UnitConverter.parseInput(pxInput.value, unit);
       const pitchY = UnitConverter.parseInput(pyInput.value, unit);
-      if (isNaN(nx) || isNaN(ny) || nx < 0 || ny < 0) return;
-      if (nx === 0 && ny === 0) return;
+      const whole = /^\s*\d+\s*$/;
+      if (!whole.test(nxInput.value) || !whole.test(nyInput.value)) {
+        errorEl.textContent = 'Copy counts must be whole numbers (0 or more).';
+        return;
+      }
+      if (nx === 0 && ny === 0) {
+        errorEl.textContent = 'Enter at least one copy in X or Y.';
+        return;
+      }
       if ((nx + 1) * (ny + 1) > MAX_DUPLICATE_GRID) {
         errorEl.textContent = `Too many copies: the grid may contain at most ${MAX_DUPLICATE_GRID} cells.`;
         return;

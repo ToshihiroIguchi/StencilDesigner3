@@ -1,10 +1,11 @@
 import type { Polygon, Ring, Layer, Vertex, Annotation, Point } from '../types';
 import { dedupePoints } from '../core/reference';
 import { EndpointIndex } from './endpoint-index';
+import { recoverLoops, type LoopEdge } from './loop-recovery';
 import { decodeMtext, decodePercentCodes, decodeUnicodeEscapes, estimateTextExtentUm, topLeftOffset } from './mtext';
 import { newId } from '../types';
 import { normalizeAllWithStats, bbox, pointInRing, hasSelfIntersection } from '../normalize';
-import { dist } from '../core/geometry';
+import { dist, distSqPointToSegment } from '../core/geometry';
 import { BoxIndex } from '../core/box-index';
 import { vertex } from '../core/vertex';
 import { aciToHex, rgbIntToHex } from './aci';
@@ -333,6 +334,10 @@ function chainSegments(
 
     for (;;) {
       const tail = chain[chain.length - 1];
+      // Back at the start after a real loop (at least three corners): the shape is complete.
+      // Going on would swallow whatever else touches this point, such as a diagonal or a
+      // doubled edge, and leave the whole outline open.
+      if (chain.length >= 4 && dist(chain[0], tail) <= DEFAULT_GAP_TOLERANCE_UM) break;
       const next = findNearest(tail);
       // Do not bridge a gap when the start of the chain is at least as near.
       const closing = dist(chain[0], tail);
@@ -406,6 +411,111 @@ function removeDuplicateRings(rings: Ring[]): Ring[] {
 }
 
 /**
+ * Removes open chains that only run along the edges of a shape on the same layer, as the
+ * second copy of a doubled line does. They would only be drawn on top of the outline.
+ * Ends closer than the default gap tolerance count as the same point.
+ */
+function dropRetracedChains(
+  openByLayer: Map<string, Vertex[][]>,
+  rings: Array<{ ring: Ring; layer: string }>,
+): void {
+  const touch = DEFAULT_GAP_TOLERANCE_UM;
+  type Edge = [Point, Point];
+  const cell = (p: Point) => `${Math.floor(p.x / touch)},${Math.floor(p.y / touch)}`;
+  // Per layer, the edges of its shapes, found by the cell of either end.
+  const edgesOf = new Map<string, Map<string, Edge[]>>();
+  for (const { ring, layer } of rings) {
+    let cells = edgesOf.get(layer);
+    if (!cells) edgesOf.set(layer, cells = new Map());
+    ring.forEach((v, i) => {
+      const edge: Edge = [v, ring[(i + 1) % ring.length]];
+      for (const end of edge) {
+        const key = cell(end);
+        const list = cells!.get(key);
+        if (list) list.push(edge);
+        else cells!.set(key, [edge]);
+      }
+    });
+  }
+  const retraces = (cells: Map<string, Edge[]>, p: Point, q: Point): boolean => {
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dy = -1; dy <= 1; dy++) {
+        const key = `${Math.floor(p.x / touch) + dx},${Math.floor(p.y / touch) + dy}`;
+        for (const [a, b] of cells.get(key) ?? []) {
+          if ((dist(a, p) <= touch && dist(b, q) <= touch) || (dist(a, q) <= touch && dist(b, p) <= touch)) return true;
+        }
+      }
+    }
+    return false;
+  };
+  for (const [layer, chains] of [...openByLayer]) {
+    const cells = edgesOf.get(layer);
+    if (!cells) continue;
+    const kept = chains.filter((chain) => !chain.every((v, i) => i === 0 || retraces(cells, chain[i - 1], v)));
+    if (kept.length === chains.length) continue;
+    if (kept.length > 0) openByLayer.set(layer, kept);
+    else openByLayer.delete(layer);
+  }
+}
+
+/**
+ * Closes outlines that the chaining left open, because a diagonal, a doubled edge or a
+ * stray line touches them, or because one side is drawn on another layer. Every layer is
+ * tried on its own first, then all layers together, so that a layer keeps its own lines
+ * where it can. Open chains that are not part of such an outline stay as they are.
+ */
+function recoverOpenLoops(
+  openByLayer: Map<string, Vertex[][]>,
+  rings: Array<{ ring: Ring; layer: string }>,
+): number {
+  /** Runs one search and returns how many groups were too large to search. */
+  const run = (layers: string[]): number => {
+    const lines: LoopEdge[] = [];
+    const owners: Array<{ layer: string; chain: Vertex[] }> = [];
+    const ownerOfLine: number[] = [];
+    for (const layer of layers) {
+      for (const chain of openByLayer.get(layer) ?? []) {
+        owners.push({ layer, chain });
+        for (let i = 0; i + 1 < chain.length; i++) {
+          lines.push({ a: chain[i], b: chain[i + 1], layer });
+          ownerOfLine.push(owners.length - 1);
+        }
+      }
+    }
+    const { groups, skipped } = recoverLoops(lines, DEFAULT_GAP_TOLERANCE_UM);
+    if (groups.length === 0) return skipped;
+
+    const replaced = new Set<number>();
+    const next = new Map<string, Vertex[][]>();
+    const add = (layer: string, chain: Vertex[]) => {
+      const list = next.get(layer);
+      if (list) list.push(chain);
+      else next.set(layer, [chain]);
+    };
+    for (const group of groups) {
+      for (const i of group.edges) replaced.add(ownerOfLine[i]);
+      for (const { ring, layer } of group.rings) {
+        for (const repaired of repairSelfIntersectingRing(ring)) rings.push({ ring: repaired, layer });
+      }
+      for (const { layer, points } of group.paths) add(layer, points);
+    }
+    owners.forEach((owner, i) => { if (!replaced.has(i)) add(owner.layer, owner.chain); });
+    for (const layer of layers) {
+      const chains = next.get(layer);
+      if (chains) openByLayer.set(layer, chains);
+      else openByLayer.delete(layer);
+    }
+    return skipped;
+  };
+
+  let skipped = 0;
+  for (const layer of [...openByLayer.keys()]) skipped += run([layer]);
+  // The search over all layers sees every group of the single-layer searches again.
+  if (openByLayer.size > 1) skipped = Math.max(skipped, run([...openByLayer.keys()]));
+  return skipped;
+}
+
+/**
  * Classify a flat list of rings into Polygons with correct outer/hole nesting.
  * Deduplicates identical rings to avoid hole-cancellation and repairs self-intersections.
  */
@@ -434,10 +544,38 @@ function classifyAndBuildPolygons(allRings: Array<{ ring: Ring; layer: string }>
 
     // Nesting depth: the number of other rings that contain ring[i][0]
     const index = new BoxIndex(rings.map((r) => bbox(r)));
+    // A shape touching another at a corner must not count as lying inside it, so the
+    // test uses a point that is not a corner of the other ring.
+    const cornerSets = new Map<number, Set<string>>();
+    const cornersOf = (j: number): Set<string> => {
+      let set = cornerSets.get(j);
+      if (!set) {
+        set = new Set(rings[j].map((v) => `${v.x},${v.y}`));
+        cornerSets.set(j, set);
+      }
+      return set;
+    };
+    const onBoundary = (p: Point, other: Ring): boolean =>
+      other.some((v, i) => distSqPointToSegment(p, v, other[(i + 1) % other.length]) <= 4);
+    const probe = (ring: Ring, j: number): Point => {
+      const corners = cornersOf(j);
+      const other = rings[j];
+      // A point that is neither a corner of the other ring nor on its edges; failing that,
+      // the middle of one of the ring's own edges.
+      for (const v of ring) {
+        if (!corners.has(`${v.x},${v.y}`) && !onBoundary(v, other)) return v;
+      }
+      for (let i = 0; i < ring.length; i++) {
+        const next = ring[(i + 1) % ring.length];
+        const mid = { x: Math.round((ring[i].x + next.x) / 2), y: Math.round((ring[i].y + next.y) / 2) };
+        if (!onBoundary(mid, other)) return mid;
+      }
+      return ring[0];
+    };
     const containers = rings.map((ring, i) => {
       const { x, y } = ring[0];
       return index.query({ minX: x, minY: y, maxX: x, maxY: y })
-        .filter((j) => j !== i && pointInRing(ring[0], rings[j]));
+        .filter((j) => j !== i && pointInRing(probe(ring, j), rings[j]));
     });
     const depths = containers.map((c) => c.length);
 
@@ -662,7 +800,7 @@ export function buildImportResult(
 
   const chainedRings: Array<{ ring: Ring; layer: string }> = [];
   const openChainsByLayer = new Map<string, Vertex[][]>();
-  let totalOpenChains = 0;
+  let skippedGroups = 0;
 
   if (segments.length > 0) {
     const layerGroups = new Map<string, [Vertex, Vertex][]>();
@@ -675,12 +813,13 @@ export function buildImportResult(
       for (const ring of rings) {
         chainedRings.push({ ring, layer });
       }
-      if (openChains.length > 0) {
-        openChainsByLayer.set(layer, openChains);
-        totalOpenChains += openChains.length;
-      }
+      if (openChains.length > 0) openChainsByLayer.set(layer, openChains);
     }
+    dropRetracedChains(openChainsByLayer, chainedRings);
+    skippedGroups = recoverOpenLoops(openChainsByLayer, chainedRings);
   }
+  let totalOpenChains = 0;
+  for (const chains of openChainsByLayer.values()) totalOpenChains += chains.length;
 
   // Repair self-intersections in closed rings as well
   const repairedClosedRings: Array<{ ring: Ring; layer: string }> = [];
@@ -726,7 +865,7 @@ export function buildImportResult(
       visible,
       locked: !!rl.locked,
       plot: rl.plot !== false,
-      isAperture: name === 'REGMARK' || name.toUpperCase().includes('PASTE') || name.toUpperCase().includes('PAD'),
+      isAperture: rl.isAperture ?? (name === 'REGMARK' || name.toUpperCase().includes('PASTE') || name.toUpperCase().includes('PAD')),
     };
   });
 
@@ -765,6 +904,9 @@ export function buildImportResult(
   }
   if (totalOpenChains > 0 && !options.strokeOpenPaths) {
     ignoredCounts['OPEN_PATHS'] = totalOpenChains;
+  }
+  if (skippedGroups > 0) {
+    ignoredCounts['LARGE_LINE_GROUPS'] = skippedGroups;
   }
 
   return {
@@ -923,12 +1065,8 @@ export async function importDxf(dxfText: string, options: BuildImportOptions = {
 
       case 'MTEXT':
       case 'TEXT': {
-        // Dimension labels written by the exporter (MTEXT, attachment 5 = Middle Center, on the
-        // DIMENSIONS layer) are regenerated from dimension objects, so they are not imported
-        // as free annotations. Annotations use attachment 1 (Top Left).
-        if (ent.type === 'MTEXT' && lyrName === 'DIMENSIONS' && ent.attachmentPoint === 5) {
-          break;
-        }
+        // Dimension labels written by the exporter (MTEXT on the DIMENSIONS layer) come back as
+        // notes, so the values stay visible next to the reference lines that replace the dimensions.
         let posSrc = ent.type === 'MTEXT' ? ent.position : ent.startPoint;
         const align = ent.type === 'MTEXT'
           ? mtextAlignment(ent.attachmentPoint)

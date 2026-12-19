@@ -103,7 +103,9 @@ export class TextTool extends BaseTool {
     const layerColor = state.layers.find((l) => l.name === state.activeLayerName)?.color ?? '#ffffff';
     this.textarea.style.fontSize = `${sizePx}px`;
     this.textarea.style.lineHeight = '1.0';
-    this.textarea.style.color = layerColor;
+    // The stencil preview drawn on the canvas is the visible text; the field only supplies the caret.
+    this.textarea.style.color = 'transparent';
+    this.textarea.style.caretColor = layerColor;
     this.textarea.style.height = `${sizePx + 4}px`;
   }
 

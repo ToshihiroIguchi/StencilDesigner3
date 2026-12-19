@@ -1,4 +1,5 @@
 import type { Polygon, DrcError, Layer } from '../types';
+import { UnitConverter } from './format';
 import { polygonBbox, polygonEdgeDistance, polygonNarrowestPassage } from './geometry';
 import { BoxIndex } from './box-index';
 
@@ -28,7 +29,10 @@ const MAX_ERRORS = 20;
 // Aperture findings use at most half of the budget so spacing/overlap checks always get room.
 const MAX_APERTURE_ERRORS = MAX_ERRORS / 2;
 
-export function runDrc(shapes: Polygon[], layers: Layer[], config: DrcConfig): DrcError[] {
+export function runDrc(
+  shapes: Polygon[], layers: Layer[], config: DrcConfig, unit: 'mm' | 'um' = 'um',
+): DrcError[] {
+  const fmt = (um: number) => UnitConverter.formatOutput(um, unit, true);
   const apertureNames = new Set(layers.filter((l) => l.isAperture).map((l) => l.name));
   const targets = shapes.filter((s) => apertureNames.has(s.layer));
   const errors: DrcError[] = [];
@@ -44,7 +48,7 @@ export function runDrc(shapes: Polygon[], layers: Layer[], config: DrcConfig): D
       apertureCount++;
       errors.push({
         shapeId: shape.id,
-        message: `Aperture ${Math.round(width)}µm < ${config.minApertureUm}µm`,
+        message: `Aperture ${fmt(Math.round(width))} < ${fmt(config.minApertureUm)}`,
         severity: 'error',
         loc,
       });
@@ -80,7 +84,7 @@ export function runDrc(shapes: Polygon[], layers: Layer[], config: DrcConfig): D
         errors.push({
           shapeId: items[i].shape.id,
           shapeId2: items[j].shape.id,
-          message: `Spacing ${Math.round(gap)}µm < ${config.minSpacingUm}µm`,
+          message: `Spacing ${fmt(Math.round(gap))} < ${fmt(config.minSpacingUm)}`,
           severity: 'warning',
           loc,
         });

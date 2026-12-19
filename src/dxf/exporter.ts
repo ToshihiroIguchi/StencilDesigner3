@@ -14,6 +14,7 @@ function escapeMtext(raw: string): string {
     else if (ch === '{') { out += '\\{'; }
     else if (ch === '}') { out += '\\}'; }
     else if (ch === '\n') { out += '\\P'; }
+    else if (ch === '%') { out += '\\U+0025'; } // keeps a literal "%%d" from reading as a degree sign
     else { out += ch; } // AC1021 files are UTF-8
   }
   return out;

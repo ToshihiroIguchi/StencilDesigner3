@@ -80,7 +80,7 @@ src/
     base.ts         — BaseTool abstract class & ToolContext
     select.ts       — Selection and move with proximity snap guidelines
     rect.ts         — Rectangle drawing and numeric placement
-    circle.ts       — Circle drawing (64-gon approximation)
+    circle.ts       — Circle drawing (polygon approximation)
     polygon.ts      — Free polygon drawing
     fillet.ts       — Fillet corner rounding tool
     text.ts         — Text-to-polygon placement tool
@@ -98,6 +98,7 @@ src/
     aci.ts          — AutoCAD Color Index (ACI) lookup table
     encoding.ts     — DXF text decoding (UTF-8 / legacy code pages)
     endpoint-index.ts — Nearest free line end search for chaining
+    loop-recovery.ts — Closed outlines recovered from lines that chaining left open (diagonals, doubled edges, split layers)
     layer-table.ts  — Minimal DXF LAYER table reader
     mtext.ts        — MTEXT / TEXT content decoding
   dwg/

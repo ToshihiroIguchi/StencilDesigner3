@@ -63,6 +63,13 @@ import {
 // Re-export for unit tests that import from this module
 export { bsplinePointsMm, fitSplinePointsMm };
 
+/**
+ * Closed bit of a DWG LWPOLYLINE flag. This is not the DXF value: in DWG, bit 1 means
+ * "has an extrusion direction", and a closed polyline stores 512 (often together with
+ * 16, "has bulges", as in 528).
+ */
+const DWG_LWPOLYLINE_CLOSED = 512;
+
 /** Applies the matrix to an mm-space point, then rounds to µm with scale and Y-flips into a Vertex. */
 function toVertex(m: Mat, x: number, y: number, scale = 1000): Vertex | null {
   const p = apply(m, x, y);
@@ -215,7 +222,7 @@ export function convertDwgDatabase(db: DwgDatabase, options: BuildImportOptions 
         }
         case 'LWPOLYLINE': {
           const e = entity as DwgLWPolylineEntity;
-          const isClosed = !!(e.flag & 1);
+          const isClosed = !!(e.flag & DWG_LWPOLYLINE_CLOSED);
           const mm = expandVertsMm(mirrorPolyVerts(e.vertices ?? [], isOcsMirrored(e.extrusionDirection)), isClosed);
           const verts = toVertices(matrix, mm, scale);
           if (isClosed) closedRings.push({ ring: verts, layer });

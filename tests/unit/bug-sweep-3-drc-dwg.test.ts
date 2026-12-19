@@ -103,7 +103,7 @@ function unionBbox(ps: Polygon[]) {
 
 function lw(vertices: Array<{ x: number; y: number; bulge?: number }>, ext = Z_UP) {
   return {
-    type: 'LWPOLYLINE', layer: 'L', flag: 1, extrusionDirection: ext,
+    type: 'LWPOLYLINE', layer: 'L', flag: 512, extrusionDirection: ext,
     vertices: vertices.map((v) => ({ id: 0, bulge: 0, ...v })),
   };
 }
@@ -121,7 +121,7 @@ describe('DWG import hardening', () => {
   });
 
   it('cycle guard is case-insensitive', () => {
-    const sq = { type: 'LWPOLYLINE', layer: '0', flag: 1, vertices: [] };
+    const sq = { type: 'LWPOLYLINE', layer: '0', flag: 512, vertices: [] };
     const block = {
       name: 'A', basePoint: { x: 0, y: 0, z: 0 },
       entities: [sq, { type: 'INSERT', name: 'a', layer: '0', insertionPoint: { x: 0, y: 0, z: 0 } }],
@@ -189,7 +189,7 @@ describe('DWG import hardening', () => {
   it('INSERT with extrusion z<0 mirrors its placement', () => {
     const block = {
       name: 'B', basePoint: { x: 0, y: 0, z: 0 },
-      entities: [{ type: 'LWPOLYLINE', layer: '0', flag: 1, vertices: [] }],
+      entities: [{ type: 'LWPOLYLINE', layer: '0', flag: 512, vertices: [] }],
     };
     const map = buildBlockMap([block as unknown as DwgBlockRecordTableEntry]);
     const placed = flattenEntities(

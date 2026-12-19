@@ -170,7 +170,7 @@ describe('degenerate holes and rescaled shapes', () => {
     const db = {
       header: { INSUNITS: 4 },
       tables: {},
-      entities: [{ type: 'LWPOLYLINE', layer: '0', flag: 1, vertices: [{ x: 0, y: 0 }, { x: 1, y: 0 }] }],
+      entities: [{ type: 'LWPOLYLINE', layer: '0', flag: 512, vertices: [{ x: 0, y: 0 }, { x: 1, y: 0 }] }],
     };
 
     const result = convertDwgDatabase(db as unknown as Parameters<typeof convertDwgDatabase>[0]);

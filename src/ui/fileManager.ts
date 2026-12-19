@@ -35,6 +35,12 @@ export function validateStencilJson(raw: unknown): void {
   const o = raw as Record<string, unknown>;
   if (o.shapes !== undefined && !Array.isArray(o.shapes)) throw new Error('Invalid stencil file: shapes must be an array');
   if (o.layers !== undefined && !Array.isArray(o.layers)) throw new Error('Invalid stencil file: layers must be an array');
+  if (o.shapes === undefined && o.layers === undefined) throw new Error('Invalid stencil file: no shapes or layers');
+  const badShape = (o.shapes as unknown[] | undefined)?.some((s) => {
+    const p = s as { outer?: unknown } | null;
+    return typeof p !== 'object' || p === null || !Array.isArray(p.outer);
+  });
+  if (badShape) throw new Error('Invalid stencil file: a shape has no outline');
 }
 
 export interface FileManagerDeps {
@@ -131,7 +137,10 @@ export async function showFileManager(deps: FileManagerDeps): Promise<void> {
         const commit = async () => {
           if (committed) return;
           committed = true;
-          const newName = input.value.trim();
+          const typed = input.value.trim();
+          // Another document already uses the name: add a number, as for new documents.
+          const others = (await listDocs()).filter((d) => d.id !== id);
+          const newName = typed ? uniqueDocName(others, typed) : '';
           if (newName && newName !== currentName) {
             await renameDoc(id, newName);
             if (id === deps.getCurrentDocId()) {

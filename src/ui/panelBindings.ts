@@ -23,6 +23,19 @@ export interface PanelBindingsDeps {
   setFilletRadius(um: number): void;
   getDrcConfig(): DrcConfig;
   setDrcConfig(cfg: DrcConfig): void;
+  notify(msg: string): void;
+}
+
+/** True when the field holds a number that rounds to at least 1 µm in the given unit. */
+function isPositiveSize(input: HTMLInputElement | null, unit: 'mm' | 'um'): boolean {
+  if (!input) return false;
+  const v = parseFloat(input.value);
+  return Number.isFinite(v) && UnitConverter.parseInput(input.value, unit) >= 1;
+}
+
+/** True when the field holds any finite number. */
+function isNumber(input: HTMLInputElement | null): boolean {
+  return !!input && Number.isFinite(parseFloat(input.value));
 }
 
 export function bindPanelInputs(deps: PanelBindingsDeps): void {
@@ -69,6 +82,11 @@ export function bindPanelInputs(deps: PanelBindingsDeps): void {
   const placeRect = () => {
     const tool = deps.getActiveTool();
     if (!(tool instanceof RectTool)) return;
+    const unit = deps.history.state.displayUnit;
+    if (!isNumber(rectXInput) || !isNumber(rectYInput) || !isPositiveSize(rectWInput, unit) || !isPositiveSize(rectHInput, unit)) {
+      deps.notify('Enter numbers for X and Y, and sizes of at least 1 µm for W and H.');
+      return;
+    }
     syncRectParams();
     tool.placeFromPanel(deps.history.state);
   };
@@ -96,6 +114,11 @@ export function bindPanelInputs(deps: PanelBindingsDeps): void {
   const placeCircle = () => {
     const tool = deps.getActiveTool();
     if (!(tool instanceof CircleTool)) return;
+    const unit = deps.history.state.displayUnit;
+    if (!isNumber(circleXInput) || !isNumber(circleYInput) || !isPositiveSize(circleDInput, unit)) {
+      deps.notify('Enter numbers for X and Y, and a diameter of at least 1 µm.');
+      return;
+    }
     syncCircleParams();
     tool.placeFromPanel(deps.history.state);
   };
@@ -128,6 +151,15 @@ export function bindPanelInputs(deps: PanelBindingsDeps): void {
   const propW = document.getElementById('prop-w') as HTMLInputElement | null;
   const propH = document.getElementById('prop-h') as HTMLInputElement | null;
 
+  /** Puts the shape's real position and size back into the fields after invalid input. */
+  const revertProps = (bb: ReturnType<typeof polygonBbox>) => {
+    const unit = deps.history.state.displayUnit;
+    if (propX) propX.value = UnitConverter.formatOutput(bb.minX, unit);
+    if (propY) propY.value = UnitConverter.formatOutput(bb.minY, unit);
+    if (propW) propW.value = UnitConverter.formatOutput(bb.maxX - bb.minX, unit);
+    if (propH) propH.value = UnitConverter.formatOutput(bb.maxY - bb.minY, unit);
+  };
+
   const applyPropXY = () => {
     const state = deps.history.state;
     if (!propX || !propY) return;
@@ -135,6 +167,7 @@ export function bindPanelInputs(deps: PanelBindingsDeps): void {
     const shapes = state.shapes.filter((s) => ids.has(s.id));
     if (shapes.length !== 1) return;
     const bb = polygonBbox(shapes[0]);
+    if (!isNumber(propX) || !isNumber(propY)) { revertProps(bb); return; }
     const newX = UnitConverter.parseInput(propX.value, state.displayUnit);
     const newY = UnitConverter.parseInput(propY.value, state.displayUnit);
     const dx = newX - bb.minX;
@@ -154,9 +187,9 @@ export function bindPanelInputs(deps: PanelBindingsDeps): void {
     const shapes = state.shapes.filter((s) => ids.has(s.id));
     if (shapes.length !== 1) return;
     const bb = polygonBbox(shapes[0]);
+    if (!isPositiveSize(propW, state.displayUnit) || !isPositiveSize(propH, state.displayUnit)) { revertProps(bb); return; }
     const newW = UnitConverter.parseInput(propW.value, state.displayUnit);
     const newH = UnitConverter.parseInput(propH.value, state.displayUnit);
-    if (newW < 1 || newH < 1) return;
     if (newW === bb.maxX - bb.minX && newH === bb.maxY - bb.minY) return;
     const resized = resizePolygon(shapes[0], bb.minX, bb.minY, newW, newH);
     deps.history.execute(new ResizeCommand(shapes[0], resized));
@@ -174,18 +207,22 @@ export function bindPanelInputs(deps: PanelBindingsDeps): void {
   const drcSpacingInput = document.getElementById('drc-min-spacing') as HTMLInputElement | null;
   drcApertureInput?.addEventListener('change', () => {
     const v = UnitConverter.parseInput(drcApertureInput.value, deps.history.state.displayUnit);
-    if (v > 0) {
+    if (isNumber(drcApertureInput) && v > 0) {
       deps.setDrcConfig({ ...deps.getDrcConfig(), minApertureUm: v });
       savePrefs({ drcMinApertureUm: v }).catch(() => {});
       deps.requestRender();
+    } else {
+      drcApertureInput.value = UnitConverter.formatOutput(deps.getDrcConfig().minApertureUm, deps.history.state.displayUnit);
     }
   });
   drcSpacingInput?.addEventListener('change', () => {
     const v = UnitConverter.parseInput(drcSpacingInput.value, deps.history.state.displayUnit);
-    if (v >= 0) {
+    if (isNumber(drcSpacingInput) && v >= 0) {
       deps.setDrcConfig({ ...deps.getDrcConfig(), minSpacingUm: v });
       savePrefs({ drcMinSpacingUm: v }).catch(() => {});
       deps.requestRender();
+    } else {
+      drcSpacingInput.value = UnitConverter.formatOutput(deps.getDrcConfig().minSpacingUm, deps.history.state.displayUnit);
     }
   });
 }

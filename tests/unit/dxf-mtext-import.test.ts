@@ -40,7 +40,7 @@ describe('DXF MTEXT / TEXT import', () => {
     expect(r.ignoredCounts['TEXT']).toBeUndefined();
   });
 
-  it('round-trips an annotation and skips dimension labels', async () => {
+  it('round-trips an annotation and keeps dimension labels as notes', async () => {
     const ann: Annotation = { id: 'a1', text: 'Hello {x}\nSecond \u00B5m', origin: { x: 10000, y: -20000 }, heightUm: 5000, layer: 'DIMENSIONS' };
     const dim: Dimension = {
       id: 'd1', kind: 'linear-h', layer: 'DIMENSIONS', offset: 3000, frozen: false,
@@ -49,8 +49,9 @@ describe('DXF MTEXT / TEXT import', () => {
     };
     const out = exportDxf([], defaultLayers(), [ann], [dim]);
     const r = await importDxf(out);
-    expect(r.annotations).toHaveLength(1);
-    const back = r.annotations![0];
+    // The note and the dimension's value label.
+    expect(r.annotations).toHaveLength(2);
+    const back = r.annotations!.find((a) => a.text === ann.text)!;
     expect(back.text).toBe(ann.text);
     expect(back.origin).toEqual(ann.origin);
     expect(back.heightUm).toBe(ann.heightUm);

@@ -408,6 +408,14 @@ button.active {
   border-radius: 6px;
 }
 
+/* Short windows: smaller tool buttons so the whole toolbar fits without scrolling */
+@media (max-height: 940px) {
+  #toolbar { padding: 4px 0; gap: 0; }
+  .tool-group { padding: 2px 0; gap: 1px; }
+  .tool-btn { width: 32px; height: 32px; }
+  .tool-label { font-size: 8px; margin-top: 0; }
+}
+
 /* Header buttons */
 .hdr-btn {
   height: 30px;
