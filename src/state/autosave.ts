@@ -7,11 +7,15 @@ export interface AppPrefs {
   filletRadius: number;
   drcMinApertureUm: number;
   drcMinSpacingUm: number;
+  drcCheckIslands: boolean;
+  drcMinAreaUm2: number;
+  drcMinCornerAngleDeg: number;
   pdfExport: PdfSettings;
 }
 
 const DEFAULT_PREFS: AppPrefs = {
-  filletRadius: 500, drcMinApertureUm: 30, drcMinSpacingUm: 30, pdfExport: DEFAULT_PDF_SETTINGS,
+  filletRadius: 500, drcMinApertureUm: 30, drcMinSpacingUm: 30,
+  drcCheckIslands: true, drcMinAreaUm2: 0, drcMinCornerAngleDeg: 0, pdfExport: DEFAULT_PDF_SETTINGS,
 };
 
 let prefsCache: AppPrefs | null = null;

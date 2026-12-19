@@ -225,4 +225,33 @@ export function bindPanelInputs(deps: PanelBindingsDeps): void {
       drcSpacingInput.value = UnitConverter.formatOutput(deps.getDrcConfig().minSpacingUm, deps.history.state.displayUnit);
     }
   });
+
+  const drcIslandsInput = document.getElementById('drc-check-islands') as HTMLInputElement | null;
+  drcIslandsInput?.addEventListener('change', () => {
+    deps.setDrcConfig({ ...deps.getDrcConfig(), checkIslands: drcIslandsInput.checked });
+    savePrefs({ drcCheckIslands: drcIslandsInput.checked }).catch(() => {});
+    deps.requestRender();
+  });
+  const drcAreaInput = document.getElementById('drc-min-area') as HTMLInputElement | null;
+  drcAreaInput?.addEventListener('change', () => {
+    const v = UnitConverter.parseArea(drcAreaInput.value, deps.history.state.displayUnit);
+    if (isNumber(drcAreaInput) && v >= 0) {
+      deps.setDrcConfig({ ...deps.getDrcConfig(), minAreaUm2: v });
+      savePrefs({ drcMinAreaUm2: v }).catch(() => {});
+      deps.requestRender();
+    } else {
+      drcAreaInput.value = UnitConverter.formatArea(deps.getDrcConfig().minAreaUm2, deps.history.state.displayUnit);
+    }
+  });
+  const drcCornerInput = document.getElementById('drc-min-corner') as HTMLInputElement | null;
+  drcCornerInput?.addEventListener('change', () => {
+    const v = parseFloat(drcCornerInput.value);
+    if (isNumber(drcCornerInput) && v >= 0 && v <= 180) {
+      deps.setDrcConfig({ ...deps.getDrcConfig(), minCornerAngleDeg: v });
+      savePrefs({ drcMinCornerAngleDeg: v }).catch(() => {});
+      deps.requestRender();
+    } else {
+      drcCornerInput.value = String(deps.getDrcConfig().minCornerAngleDeg);
+    }
+  });
 }

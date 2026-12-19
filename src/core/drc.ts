@@ -1,16 +1,26 @@
-import type { Polygon, DrcError, Layer } from '../types';
+import type { Polygon, DrcError, Layer, Point, Ring } from '../types';
 import { UnitConverter } from './format';
-import { polygonBbox, polygonEdgeDistance, polygonNarrowestPassage } from './geometry';
+import { polygonArea, polygonBbox, polygonEdgeDistance, polygonNarrowestPassage } from './geometry';
+import { signedArea2 } from '../normalize';
 import { BoxIndex } from './box-index';
 
 export interface DrcConfig {
   minApertureUm: number;
   minSpacingUm: number;
+  /** Warn about material enclosed by holes (it falls out of a cut stencil). */
+  checkIslands: boolean;
+  /** Minimum aperture area in µm²; 0 disables the check. */
+  minAreaUm2: number;
+  /** Minimum aperture corner angle in degrees; 0 disables the check. */
+  minCornerAngleDeg: number;
 }
 
 export const DEFAULT_DRC_CONFIG: DrcConfig = {
   minApertureUm: 30,
   minSpacingUm: 30,
+  checkIslands: true,
+  minAreaUm2: 0,
+  minCornerAngleDeg: 0,
 };
 
 type Bbox = ReturnType<typeof polygonBbox>;
@@ -25,9 +35,41 @@ function bboxClearance(a: Bbox, b: Bbox): number {
   return Math.sqrt(gapX * gapX + gapY * gapY);
 }
 
-const MAX_ERRORS = 20;
-// Aperture findings use at most half of the budget so spacing/overlap checks always get room.
-const MAX_APERTURE_ERRORS = MAX_ERRORS / 2;
+// Each rule category has its own budget so one noisy rule cannot starve the others.
+const MAX_APERTURE_ERRORS = 10;
+const MAX_SPACING_ERRORS = 20;
+const MAX_ISLAND_ERRORS = 10;
+const MAX_AREA_ERRORS = 10;
+const MAX_CORNER_ERRORS = 10;
+
+/**
+ * Interior angles (degrees) of the aperture (opening) at every vertex of a ring.
+ * For an outer ring this is the ring's own interior angle; for a hole the opening
+ * lies outside the ring, so the angle is the complement to 360.
+ */
+function apertureCornerAngles(ring: Ring, isHole: boolean): { p: Point; deg: number }[] {
+  const n = ring.length;
+  const out: { p: Point; deg: number }[] = [];
+  if (n < 3) return out;
+  const orient = signedArea2(ring) >= 0 ? 1 : -1;
+  for (let i = 0; i < n; i++) {
+    const a = ring[(i + n - 1) % n];
+    const b = ring[i];
+    const c = ring[(i + 1) % n];
+    const v1x = a.x - b.x, v1y = a.y - b.y;
+    const v2x = c.x - b.x, v2y = c.y - b.y;
+    const l1 = Math.hypot(v1x, v1y), l2 = Math.hypot(v2x, v2y);
+    if (l1 === 0 || l2 === 0) continue;
+    const cos = Math.max(-1, Math.min(1, (v1x * v2x + v1y * v2y) / (l1 * l2)));
+    const theta = Math.acos(cos) * 180 / Math.PI; // 0..180
+    // Turn direction of a->b->c; same sign as the ring orientation means a convex vertex.
+    const turn = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x);
+    const convex = turn * orient > 0;
+    const interior = convex ? theta : 360 - theta;
+    out.push({ p: b, deg: isHole ? 360 - interior : interior });
+  }
+  return out;
+}
 
 export function runDrc(
   shapes: Polygon[], layers: Layer[], config: DrcConfig, unit: 'mm' | 'um' = 'um',
@@ -57,6 +99,7 @@ export function runDrc(
 
   // Spacing check: real edge-to-edge distance with bbox pre-filter
   const index = new BoxIndex(items.map((item) => item.bb));
+  let spacingCount = 0;
   const reach = config.minSpacingUm;
   spacingCheck: for (let i = 0; i < items.length; i++) {
     const { minX, minY, maxX, maxY } = items[i].bb;
@@ -66,13 +109,14 @@ export function runDrc(
     });
     for (const j of near) {
       if (j <= i) continue;
-      if (errors.length >= MAX_ERRORS) break spacingCheck;
+      if (spacingCount >= MAX_SPACING_ERRORS) break spacingCheck;
 
       // bbox clearance is a lower bound of actual distance — skip if clearly far enough
       if (bboxClearance(items[i].bb, items[j].bb) > config.minSpacingUm) continue;
 
       const { dist: gap, loc } = polygonEdgeDistance(items[i].shape, items[j].shape);
       if (gap === 0) {
+        spacingCount++;
         errors.push({
           shapeId: items[i].shape.id,
           shapeId2: items[j].shape.id,
@@ -81,6 +125,7 @@ export function runDrc(
           loc,
         });
       } else if (gap < config.minSpacingUm) {
+        spacingCount++;
         errors.push({
           shapeId: items[i].shape.id,
           shapeId2: items[j].shape.id,
@@ -88,6 +133,67 @@ export function runDrc(
           severity: 'warning',
           loc,
         });
+      }
+    }
+  }
+
+  // Island check: material enclosed by a hole is unsupported in a cut stencil
+  if (config.checkIslands) {
+    let count = 0;
+    for (const { shape } of items) {
+      if (count >= MAX_ISLAND_ERRORS) break;
+      if (shape.holes.length === 0) continue;
+      count++;
+      const h = shape.holes[0];
+      const xs = h.map((p) => p.x), ys = h.map((p) => p.y);
+      const loc = {
+        x: Math.round((Math.min(...xs) + Math.max(...xs)) / 2),
+        y: Math.round((Math.min(...ys) + Math.max(...ys)) / 2),
+      };
+      const n = shape.holes.length;
+      errors.push({
+        shapeId: shape.id,
+        message: `Island: ${n} ${n === 1 ? 'hole leaves' : 'holes leave'} unsupported material`,
+        severity: 'warning',
+        loc,
+      });
+    }
+  }
+
+  // Minimum aperture area
+  if (config.minAreaUm2 > 0) {
+    let count = 0;
+    for (const { shape, bb } of items) {
+      if (count >= MAX_AREA_ERRORS) break;
+      const a = polygonArea(shape);
+      if (a >= config.minAreaUm2) continue;
+      count++;
+      errors.push({
+        shapeId: shape.id,
+        message: `Area ${UnitConverter.formatArea(a, unit, true)} < ${UnitConverter.formatArea(config.minAreaUm2, unit, true)}`,
+        severity: 'warning',
+        loc: { x: Math.round((bb.minX + bb.maxX) / 2), y: Math.round((bb.minY + bb.maxY) / 2) },
+      });
+    }
+  }
+
+  // Sharp corners of the opening
+  if (config.minCornerAngleDeg > 0) {
+    let count = 0;
+    cornerCheck: for (const { shape } of items) {
+      const rings: [Ring, boolean][] = [[shape.outer, false], ...shape.holes.map((h): [Ring, boolean] => [h, true])];
+      for (const [ring, isHole] of rings) {
+        for (const { p, deg } of apertureCornerAngles(ring, isHole)) {
+          if (deg >= config.minCornerAngleDeg) continue;
+          if (count >= MAX_CORNER_ERRORS) break cornerCheck;
+          count++;
+          errors.push({
+            shapeId: shape.id,
+            message: `Sharp corner ${Math.round(deg)}° < ${config.minCornerAngleDeg}°`,
+            severity: 'warning',
+            loc: { x: p.x, y: p.y },
+          });
+        }
       }
     }
   }

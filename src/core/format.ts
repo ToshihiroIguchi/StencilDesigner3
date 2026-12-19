@@ -26,7 +26,24 @@ export const UnitConverter = {
       const val = Math.round(um).toString();
       return withSymbol ? `${val}µm` : val;
     }
-  }
+  },
+
+  /** Parse an area entered in mm² or µm² into integer µm². */
+  parseArea(value: string, unit: 'mm' | 'um'): number {
+    const floatVal = parseFloat(value);
+    if (isNaN(floatVal)) return 0;
+    return unit === 'mm' ? Math.round(floatVal * 1e6) : Math.round(floatVal);
+  },
+
+  /** Format an area given in µm² as mm² (4 decimals) or µm² (integer). */
+  formatArea(um2: number, unit: 'mm' | 'um', withSymbol = false): string {
+    if (unit === 'mm') {
+      const val = (um2 / 1e6).toFixed(4);
+      return withSymbol ? `${val} mm²` : val;
+    }
+    const val = Math.round(um2).toString();
+    return withSymbol ? `${val}µm²` : val;
+  },
 };
 
 /** @deprecated Use UnitConverter.formatOutput(um, 'mm', true) */
