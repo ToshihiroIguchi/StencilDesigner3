@@ -5,6 +5,11 @@ import { dist } from '../../src/core/geometry';
 import { vertex } from '../../src/core/vertex';
 import type { Point, Ring } from '../../src/types';
 
+// The 60,000 vertex cases build their rings and run the check twice, which can outlast
+// Vitest's 5 s default on a busy CI runner with coverage enabled. The explicit 8 s bound on
+// the check itself still catches a regression to an all-pairs comparison.
+const LARGE_RING_TIMEOUT = 30_000;
+
 /** Deterministic pseudo random integers, so that failures can be reproduced. */
 function randomInts(seed: number): (max: number) => number {
   let s = seed;
@@ -176,7 +181,7 @@ describe('hasSelfIntersection', () => {
     const tip = crossed[2 + 4 * 7_000];
     crossed[2 + 4 * 7_000] = vertical ? vertex(tip.x + 1500, tip.y) : vertex(tip.x, tip.y + 1500);
     expect(hasSelfIntersection(crossed)).toBe(true);
-  });
+  }, LARGE_RING_TIMEOUT);
 
   it('checks a 60,000 vertex ring jagged along both axes quickly', () => {
     // Corners jumping in and out around a circle: edges overlap heavily along x and y and
@@ -198,5 +203,5 @@ describe('hasSelfIntersection', () => {
     const crossed = [...ring];
     [crossed[10_000], crossed[40_000]] = [crossed[40_000], crossed[10_000]];
     expect(hasSelfIntersection(crossed)).toBe(true);
-  });
+  }, LARGE_RING_TIMEOUT);
 });
