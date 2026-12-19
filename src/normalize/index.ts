@@ -60,30 +60,243 @@ function ensureCW(ring: Ring): Ring {
   return signedArea2(ring) <= 0 ? ring : [...ring].reverse();
 }
 
-/** Returns true if self-intersecting. Only edges whose x ranges overlap are compared. */
+/** Rings up to this many edges compare every pair. */
+const SELF_INTERSECTION_BRUTE_FORCE_EDGES = 32;
+/**
+ * The grid is skipped when its edges would fill more than this many cells per edge on
+ * average, which bounds its memory.
+ */
+const SELF_INTERSECTION_MAX_CELLS_PER_EDGE = 32;
+
+/**
+ * Number of pairs whose closed intervals [lo, hi] overlap: what a sweep along that axis
+ * compares.
+ */
+function overlappingIntervalPairs(lo: Float64Array, hi: Float64Array): number {
+  const n = lo.length;
+  const sorted = Float64Array.from(lo).sort();
+  let disjoint = 0;
+  for (let i = 0; i < n; i++) {
+    // Edges starting after this one ends.
+    let a = 0;
+    let b = n;
+    while (a < b) {
+      const mid = (a + b) >> 1;
+      if (sorted[mid] <= hi[i]) a = mid + 1;
+      else b = mid;
+    }
+    disjoint += n - a;
+  }
+  return (n * (n - 1)) / 2 - disjoint;
+}
+
+/**
+ * A sweep along x that needs no more than this many comparisons per edge settles the
+ * question at once; past that, the cheapest strategy is worked out first.
+ */
+const SELF_INTERSECTION_QUICK_SWEEP_BUDGET = 8;
+
+/** Ways of finding the pairs of edges that could meet. */
+export type SelfIntersectionStrategy = 'sweep-x' | 'sweep-y' | 'grid';
+
+/** Bounding boxes of a ring's edges, and the exact test of one pair. */
+interface RingEdges {
+  minX: Float64Array;
+  minY: Float64Array;
+  maxX: Float64Array;
+  maxY: Float64Array;
+  crosses: (i: number, j: number) => boolean;
+}
+
+function ringEdges(ring: Ring): RingEdges {
+  const n = ring.length;
+  const minX = new Float64Array(n);
+  const minY = new Float64Array(n);
+  const maxX = new Float64Array(n);
+  const maxY = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    const a = ring[i];
+    const b = ring[(i + 1) % n];
+    minX[i] = Math.min(a.x, b.x);
+    minY[i] = Math.min(a.y, b.y);
+    maxX[i] = Math.max(a.x, b.x);
+    maxY[i] = Math.max(a.y, b.y);
+  }
+  const crosses = (i: number, j: number): boolean => {
+    const gap = Math.abs(i - j);
+    if (gap <= 1 || gap === n - 1) return false; // the same or adjacent edges
+    if (minX[j] > maxX[i] || maxX[j] < minX[i] || minY[j] > maxY[i] || maxY[j] < minY[i]) return false;
+    return segmentsIntersect(ring[i], ring[(i + 1) % n], ring[j], ring[(j + 1) % n]);
+  };
+  return { minX, minY, maxX, maxY, crosses };
+}
+
+/**
+ * Returns true if self-intersecting (touching counts). Only edges that could meet are
+ * compared. Most rings are settled by a short sweep along x; for the rest, whichever is
+ * cheapest of a sweep along x, a sweep along y and a uniform grid is counted out first,
+ * so a ring that is slow for one (a comb whose teeth all span the same x range, say)
+ * goes to another, and rings with tens of thousands of vertices stay fast.
+ */
 export function hasSelfIntersection(ring: Ring): boolean {
   const n = ring.length;
   if (n < 4) return false;
-  const minX = ring.map((p, i) => Math.min(p.x, ring[(i + 1) % n].x));
-  const order = minX.map((_, i) => i).sort((a, b) => minX[a] - minX[b]);
+  const edges = ringEdges(ring);
+  const { minX, minY, maxX, maxY, crosses } = edges;
+
+  if (n <= SELF_INTERSECTION_BRUTE_FORCE_EDGES) {
+    for (let i = 0; i < n; i++) {
+      for (let j = i + 2; j < n; j++) if (crosses(i, j)) return true;
+    }
+    return false;
+  }
+
+  const quick = sweep(minX, maxX, crosses, SELF_INTERSECTION_QUICK_SWEEP_BUDGET * n);
+  if (quick !== undefined) return quick;
+
+  const grid = planGrid(ring, edges);
+  const costX = overlappingIntervalPairs(minX, maxX);
+  const costY = overlappingIntervalPairs(minY, maxY);
+  if (grid && grid.cost < costX && grid.cost < costY) return grid.run();
+  return (costX <= costY ? sweep(minX, maxX, crosses) : sweep(minY, maxY, crosses)) === true;
+}
+
+/**
+ * Checks a ring with one given strategy, so that tests can compare each of them with an
+ * all-pairs check. Returns null when the grid would take too much memory for this ring.
+ */
+export function hasSelfIntersectionBy(ring: Ring, strategy: SelfIntersectionStrategy): boolean | null {
+  if (ring.length < 4) return false;
+  const edges = ringEdges(ring);
+  if (strategy === 'sweep-x') return sweep(edges.minX, edges.maxX, edges.crosses) === true;
+  if (strategy === 'sweep-y') return sweep(edges.minY, edges.maxY, edges.crosses) === true;
+  const grid = planGrid(ring, edges);
+  return grid ? grid.run() : null;
+}
+
+/**
+ * Compares the edges whose [lo, hi] intervals overlap, in order of lo. Returns undefined
+ * when more than budget pairs would have to be compared and none of those crossed.
+ */
+function sweep(
+  lo: Float64Array,
+  hi: Float64Array,
+  crosses: (i: number, j: number) => boolean,
+  budget = Infinity,
+): boolean | undefined {
+  const n = lo.length;
+  const order: number[] = new Array(n);
+  for (let i = 0; i < n; i++) order[i] = i;
+  order.sort((a, b) => lo[a] - lo[b]);
+  let compared = 0;
   for (let k = 0; k < n; k++) {
     const i = order[k];
-    const a1 = ring[i];
-    const a2 = ring[(i + 1) % n];
-    const maxX = Math.max(a1.x, a2.x);
-    const minY = Math.min(a1.y, a2.y);
-    const maxY = Math.max(a1.y, a2.y);
-    for (let m = k + 1; m < n && minX[order[m]] <= maxX; m++) {
-      const j = order[m];
-      const gap = Math.abs(i - j);
-      if (gap === 1 || gap === n - 1) continue; // adjacent edges
-      const b1 = ring[j];
-      const b2 = ring[(j + 1) % n];
-      if ((b1.y < minY && b2.y < minY) || (b1.y > maxY && b2.y > maxY)) continue;
-      if (segmentsIntersect(a1, a2, b1, b2)) return true;
+    for (let m = k + 1; m < n && lo[order[m]] <= hi[i]; m++) {
+      if (crosses(i, order[m])) return true;
+      if (++compared > budget) return undefined;
     }
   }
   return false;
+}
+
+/**
+ * Lays a grid of about one cell per edge over the ring, puts each edge in the cells its
+ * line passes through, and counts the pairs it would compare: edges sharing a cell.
+ * Returns null when the edges would fill too many cells.
+ *
+ * Cell positions are worked out in floating point. They only choose which pairs to test,
+ * and are widened so that they can only add candidates; every pair is still decided by
+ * the exact integer test in segmentsIntersect, and no coordinate is produced.
+ */
+function planGrid(ring: Ring, edges: RingEdges): { cost: number; run: () => boolean } | null {
+  const { minX, minY, maxX, maxY, crosses } = edges;
+  const n = minX.length;
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (let i = 0; i < n; i++) {
+    x0 = Math.min(x0, minX[i]);
+    y0 = Math.min(y0, minY[i]);
+    x1 = Math.max(x1, maxX[i]);
+    y1 = Math.max(y1, maxY[i]);
+  }
+  const w = x1 - x0;
+  const h = y1 - y0;
+  // About n cells over the bounding box, and never more than n along one side, so there
+  // are at most about 3n cells.
+  const size = Math.max(1, Math.ceil(Math.sqrt((Math.max(w, 1) * Math.max(h, 1)) / n)), Math.ceil(Math.max(w, h) / n));
+  const cols = Math.floor(w / size) + 1;
+  const rows = Math.floor(h / size) + 1;
+  // Cell ranges are widened by this much (in cells) so that rounding in the slab
+  // arithmetic can only add cells, never miss one a point of the edge lies in.
+  const slack = 1e-7;
+  const clampInt = (v: number, hi: number) => Math.min(hi, Math.max(0, v));
+
+  /**
+   * Calls visit with every cell edge i passes through: column by column, the rows its
+   * line spans within that column.
+   */
+  const traverse = (i: number, visit: (cell: number) => void): void => {
+    const a = ring[i];
+    const b = ring[(i + 1) % n];
+    const ax = (a.x - x0) / size, ay = (a.y - y0) / size;
+    const bx = (b.x - x0) / size, by = (b.y - y0) / size;
+    const xa = Math.min(ax, bx), xb = Math.max(ax, bx);
+    const c0 = clampInt(Math.floor(xa - slack), cols - 1);
+    const c1 = clampInt(Math.floor(xb + slack), cols - 1);
+    const yAt = (x: number) => (bx === ax ? ay : ay + ((x - ax) * (by - ay)) / (bx - ax));
+    for (let c = c0; c <= c1; c++) {
+      let lo: number, hi: number;
+      if (bx === ax) {
+        lo = Math.min(ay, by);
+        hi = Math.max(ay, by);
+      } else {
+        const ya = yAt(Math.min(xb, Math.max(xa, c)));
+        const yb = yAt(Math.min(xb, Math.max(xa, c + 1)));
+        lo = Math.min(ya, yb);
+        hi = Math.max(ya, yb);
+      }
+      const r0 = clampInt(Math.floor(lo - slack), rows - 1);
+      const r1 = clampInt(Math.floor(hi + slack), rows - 1);
+      for (let r = r0; r <= r1; r++) visit(r * cols + c);
+    }
+  };
+
+  const counts = new Int32Array(cols * rows);
+  let total = 0;
+  for (let i = 0; i < n && total <= SELF_INTERSECTION_MAX_CELLS_PER_EDGE * n; i++) {
+    traverse(i, (cell) => {
+      counts[cell]++;
+      total++;
+    });
+  }
+  if (total > SELF_INTERSECTION_MAX_CELLS_PER_EDGE * n) return null;
+  let cost = total;
+  for (let c = 0; c < counts.length; c++) cost += (counts[c] * (counts[c] - 1)) / 2;
+
+  const run = (): boolean => {
+    // Cell c holds items[start[c]] up to items[start[c + 1]].
+    const start = new Int32Array(counts.length + 1);
+    for (let c = 0; c < counts.length; c++) start[c + 1] = start[c] + counts[c];
+    const fill = start.slice(0, counts.length);
+    const items = new Int32Array(total);
+    for (let i = 0; i < n; i++) traverse(i, (cell) => { items[fill[cell]++] = i; });
+
+    // Each edge is compared with the later edges in its cells; seen[j] === i marks a pair
+    // already compared through another shared cell.
+    const seen = new Int32Array(n).fill(-1);
+    let found = false;
+    for (let i = 0; i < n && !found; i++) {
+      traverse(i, (cell) => {
+        for (let k = start[cell]; k < start[cell + 1] && !found; k++) {
+          const j = items[k];
+          if (j <= i || seen[j] === i) continue;
+          seen[j] = i;
+          if (crosses(i, j)) found = true;
+        }
+      });
+    }
+    return found;
+  };
+  return { cost, run };
 }
 
 function cross2d(o: Point, a: Point, b: Point): number {
