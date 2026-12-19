@@ -1,6 +1,6 @@
 import type { Polygon, DrcError, Layer, Point, Ring } from '../types';
 import { UnitConverter } from './format';
-import { polygonArea, polygonBbox, polygonEdgeDistance, polygonNarrowestPassage } from './geometry';
+import { polygonArea, polygonBbox, polygonEdgeDistance, polygonNarrowestWidths } from './geometry';
 import { signedArea2 } from '../normalize';
 import { BoxIndex } from './box-index';
 
@@ -35,6 +35,7 @@ function bboxClearance(a: Bbox, b: Bbox): number {
 // Each rule category has its own budget so one noisy rule cannot starve the others.
 const MAX_APERTURE_ERRORS = 10;
 const MAX_SPACING_ERRORS = 20;
+const MAX_EMULSION_ERRORS = 10;
 const MAX_AREA_ERRORS = 10;
 const MAX_CORNER_ERRORS = 10;
 
@@ -76,19 +77,35 @@ export function runDrc(
   const errors: DrcError[] = [];
   const items = targets.map((s) => ({ shape: s, bb: polygonBbox(s) }));
 
-  // Aperture check: narrowest passage width (catches thin arms, not just bbox dimensions)
+  // Width checks within each shape. The opening must be at least the minimum aperture
+  // wide; emulsion enclosed by the same shape (a notch in the outline, a hole in the
+  // opening) is held to the minimum spacing, as emulsion between two shapes is.
   let apertureCount = 0;
+  let emulsionCount = 0;
   for (const { shape } of items) {
-    if (apertureCount >= MAX_APERTURE_ERRORS) break;
+    if (apertureCount >= MAX_APERTURE_ERRORS && emulsionCount >= MAX_EMULSION_ERRORS) break;
     // Wider passages are of no interest, which lets most edge pairs be skipped.
-    const { width, loc } = polygonNarrowestPassage(shape, config.minApertureUm);
-    if (width < config.minApertureUm) {
+    const { aperture, emulsion } = polygonNarrowestWidths(
+      shape,
+      apertureCount < MAX_APERTURE_ERRORS ? config.minApertureUm : 0,
+      emulsionCount < MAX_EMULSION_ERRORS ? config.minSpacingUm : 0,
+    );
+    if (apertureCount < MAX_APERTURE_ERRORS && aperture.width < config.minApertureUm) {
       apertureCount++;
       errors.push({
         shapeId: shape.id,
-        message: `Aperture ${fmt(Math.round(width))} < ${fmt(config.minApertureUm)}`,
+        message: `Aperture ${fmt(Math.round(aperture.width))} < ${fmt(config.minApertureUm)}`,
         severity: 'error',
-        loc,
+        loc: aperture.loc,
+      });
+    }
+    if (emulsionCount < MAX_EMULSION_ERRORS && emulsion.width < config.minSpacingUm) {
+      emulsionCount++;
+      errors.push({
+        shapeId: shape.id,
+        message: `Spacing ${fmt(Math.round(emulsion.width))} < ${fmt(config.minSpacingUm)}`,
+        severity: 'warning',
+        loc: emulsion.loc,
       });
     }
   }
@@ -116,8 +133,9 @@ export function runDrc(
         errors.push({
           shapeId: items[i].shape.id,
           shapeId2: items[j].shape.id,
-          message: 'Shapes overlap',
-          severity: 'error',
+          // Overlapping openings simply merge on the screen, but leave doubled outlines.
+          message: 'Shapes overlap (union them)',
+          severity: 'warning',
           loc,
         });
       } else if (gap < config.minSpacingUm) {

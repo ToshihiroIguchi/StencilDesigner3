@@ -9,6 +9,7 @@ import {
   CENTERLINE_PATTERN, LINETYPE_PATTERN, dashPattern, fillTint, isLayerShown, paperColor, type ColorMode,
 } from '../core/plot-style';
 import { pageSize, type Orientation, type PaperSize } from './paper';
+import { loadFontBytes } from '../core/font-loader';
 
 function containsJapanese(text: string): boolean {
   return /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff66-\uff9f\u00b5\u03bc]/.test(text);
@@ -55,21 +56,10 @@ async function loadJpFont(): Promise<string | null> {
   if (jpFontCache) return jpFontCache;
   if (jpFontLoadingPromise) return jpFontLoadingPromise;
 
-  const baseUrl = (typeof import.meta.env !== 'undefined' && import.meta.env.BASE_URL) || '/';
   jpFontLoadingPromise = (async () => {
     try {
-      const url = `${baseUrl}fonts/NotoSansJP-Regular.ttf`;
-      const response = await fetch(url);
-      if (!response.ok) {
-        throw new Error(`Failed to load font from ${url} (status ${response.status})`);
-      }
-      
-      const contentType = response.headers.get('content-type') || '';
-      if (contentType.includes('text/html')) {
-        throw new Error(`Fetched resource is text/html, not a valid font file (dev server 404 HTML fallback).`);
-      }
-
-      const buffer = await response.arrayBuffer();
+      // Shared with the text tool, so the 2 MB file is downloaded only once.
+      const buffer = await loadFontBytes();
       const bytes = new Uint8Array(buffer);
       if (bytes.length > 0 && bytes[0] === 0x3C) { // '<' character, indicating HTML/XML
         throw new Error(`Fetched resource starts with '<', indicating it is HTML (dev server 404 fallback).`);

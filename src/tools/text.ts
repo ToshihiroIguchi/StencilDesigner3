@@ -4,7 +4,7 @@ import { BaseTool, type ToolContext } from './base';
 import { AddShapesCommand } from '../state/commands';
 import { markDirty } from '../state/docStore';
 import { loadFont, getCachedFont } from '../core/font-loader';
-import { textToPolygons, isAsciiPrintable } from '../core/text-to-polygon';
+import { textToPolygons, findMissingGlyphs } from '../core/text-to-polygon';
 import { union } from '../core/boolean';
 import { TextareaOverlay } from './textarea-overlay';
 
@@ -28,7 +28,7 @@ export class TextTool extends BaseTool {
       hintElementId: 'text-hint',
       hintEditing: 'Editing… (Enter: confirm, Esc: cancel)',
       hintIdle: 'Click canvas to type',
-      filterInput: (raw) => raw.replace(/[^\x20-\x7E]/g, ''),
+      filterInput: (raw) => raw.replace(/[\u0000-\u001F\u007F]/g, ''),
     });
   }
 
@@ -81,7 +81,7 @@ export class TextTool extends BaseTool {
         const placePt = this.editOrigin;
         this.editOrigin = null;
         this.editPolys = null;
-        if (!text.trim() || !placePt || !isAsciiPrintable(text)) return;
+        if (!text.trim() || !placePt) return;
         const font = getCachedFont();
         if (font) this.placeSync(placePt, text, font);
         else void this.placeAsync(placePt, text);
@@ -126,9 +126,10 @@ export class TextTool extends BaseTool {
   }
 
   private buildPolys(topLeft: Point | null, text: string): Polygon[] | null {
-    if (!topLeft || !isAsciiPrintable(text)) return null;
+    if (!topLeft || !text) return null;
     const font = getCachedFont();
     if (!font) return null;
+    if (findMissingGlyphs(text, font).length > 0) return null;
     const layer = this.ctx.history.state.activeLayerName;
     const baselineY = topLeft.y + this.capHeightUm;
     const raw = textToPolygons(text, font, this.capHeightUm, topLeft.x, baselineY, this.letterSpacingUm, layer);
@@ -137,6 +138,11 @@ export class TextTool extends BaseTool {
 
   private placeSync(topLeft: Point, text: string, font: Font): void {
     if (this.isActiveLayerLocked(this.ctx.history.state)) return;
+    const missing = findMissingGlyphs(text, font);
+    if (missing.length > 0) {
+      this.ctx.notify(`Text was not placed: the font has no glyph for ${missing.map((c) => `"${c}"`).join(' ')}.`);
+      return;
+    }
     const layer = this.ctx.history.state.activeLayerName;
     const baselineY = topLeft.y + this.capHeightUm;
     const raw = textToPolygons(text, font, this.capHeightUm, topLeft.x, baselineY, this.letterSpacingUm, layer);

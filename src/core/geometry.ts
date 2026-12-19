@@ -354,24 +354,112 @@ function segmentBoxGapSq(a1: Point, a2: Point, b1: Point, b2: Point): number {
 }
 
 /**
- * Narrowest passage width of a polygon (min distance between non-adjacent edges).
- * Only widths below `limit` are searched for; when there is none, `width` is
- * `limit` and `loc` is meaningless.
+ * Closest pair of points between two segments (float arithmetic for internal use).
+ * When the minimum is reached along a stretch, as between parallel segments, the
+ * middle of that stretch is returned rather than one of its ends.
  */
-export function polygonNarrowestPassage(poly: Polygon, limit = Infinity): { width: number; loc: Point } {
-  const rings = [poly.outer, ...poly.holes];
-  let minSq = limit * limit;
-  let bestLoc: Point = poly.outer[0];
+function closestPointsF(a1: Point, a2: Point, b1: Point, b2: Point): [number, number, number, number] {
+  const candidates: Array<[number, number, number, number]> = [
+    [a1.x, a1.y, ...nearestOnSegmentF(a1.x, a1.y, b1.x, b1.y, b2.x, b2.y)],
+    [a2.x, a2.y, ...nearestOnSegmentF(a2.x, a2.y, b1.x, b1.y, b2.x, b2.y)],
+    [...nearestOnSegmentF(b1.x, b1.y, a1.x, a1.y, a2.x, a2.y), b1.x, b1.y],
+    [...nearestOnSegmentF(b2.x, b2.y, a1.x, a1.y, a2.x, a2.y), b2.x, b2.y],
+  ];
+  const dists = candidates.map((c) => Math.hypot(c[0] - c[2], c[1] - c[3]));
+  const min = Math.min(...dists);
+  const sum: [number, number, number, number] = [0, 0, 0, 0];
+  let count = 0;
+  candidates.forEach((c, k) => {
+    if (dists[k] > min + 0.5) return;
+    for (let m = 0; m < 4; m++) sum[m] += c[m];
+    count++;
+  });
+  return [sum[0] / count, sum[1] / count, sum[2] / count, sum[3] / count];
+}
 
-  const consider = (a1: Point, a2: Point, b1: Point, b2: Point): void => {
-    if (segmentBoxGapSq(a1, a2, b1, b2) > minSq) return;
+/**
+ * When the outline joins the two ends of a measured width by a path hardly longer than
+ * the width itself, the two edges are linked by a short chain of the outline. If they
+ * run apart from there, as at the few-µm steps left where font contours are merged,
+ * the width is just that step and not a passage. If they run together, the chain is
+ * the flat tip of a wedge, which is measured.
+ */
+const PASSAGE_DETOUR_FACTOR = 1.1;
+
+export interface NarrowWidth { width: number; loc: Point }
+
+/**
+ * Narrowest widths of a polygon, measured between non-adjacent edges and split by
+ * what lies between them: the opening itself (aperture) or emulsion, e.g. a notch
+ * cut into the outline or a hole inside the opening.
+ * Only widths below the given limits are searched for; when there is none, the
+ * width equals its limit and `loc` is meaningless.
+ */
+export function polygonNarrowestWidths(
+  poly: Polygon, apertureLimit = Infinity, emulsionLimit = 0,
+): { aperture: NarrowWidth; emulsion: NarrowWidth } {
+  const rings = [poly.outer, ...poly.holes];
+  let apSq = apertureLimit * apertureLimit;
+  let emSq = emulsionLimit * emulsionLimit;
+  let apLoc: Point = poly.outer[0];
+  let emLoc: Point = poly.outer[0];
+
+  const insideOpening = (x: number, y: number): boolean => {
+    const m = { x, y };
+    return pointInRing(m, poly.outer) && !poly.holes.some((h) => pointInRing(m, h));
+  };
+
+  // Side of each ring's directed edges on which the opening lies: +1 left, -1 right.
+  // The opening is inside the outer ring and outside every hole, whatever their winding.
+  const openingSide = rings.map((ring, r) => {
+    let a2 = 0;
+    for (let k = 0; k < ring.length; k++) {
+      const p = ring[k], q = ring[(k + 1) % ring.length];
+      a2 += p.x * q.y - q.x * p.y;
+    }
+    return (a2 >= 0 ? 1 : -1) * (r === 0 ? 1 : -1);
+  });
+
+  // Arc-length position of every vertex along its ring, for outline path lengths.
+  const cumulative = rings.map((ring) => {
+    const out = [0];
+    for (let i = 0; i < ring.length; i++) out.push(out[i] + dist(ring[i], ring[(i + 1) % ring.length]));
+    return out;
+  });
+
+  /**
+   * Edge a belongs to ring `ra`. Pass `r` with edge indices `i` < `j` when both edges
+   * are on that same ring.
+   */
+  const consider = (a1: Point, a2: Point, b1: Point, b2: Point, ra: number, r = -1, i = 0, j = 0): void => {
+    const gapSq = segmentBoxGapSq(a1, a2, b1, b2);
+    if (gapSq >= apSq && gapSq >= emSq) return;
     const dsq = segmentMinDistanceSq(a1, a2, b1, b2);
-    if (dsq < minSq && !connectingDirNearlyParallel(a1, a2, b1, b2)) {
-      minSq = dsq;
-      bestLoc = {
-        x: Math.round((a1.x + a2.x + b1.x + b2.x) / 4),
-        y: Math.round((a1.y + a2.y + b1.y + b2.y) / 4),
-      };
+    if ((dsq >= apSq && dsq >= emSq) || connectingDirNearlyParallel(a1, a2, b1, b2)) return;
+    const [px, py, qx, qy] = closestPointsF(a1, a2, b1, b2);
+    if (r >= 0) {
+      const cum = cumulative[r];
+      const along = Math.abs(cum[j] + Math.hypot(qx - b1.x, qy - b1.y) - cum[i] - Math.hypot(px - a1.x, py - a1.y));
+      const back = cum[cum.length - 1] - along;
+      if (Math.min(along, back) < PASSAGE_DETOUR_FACTOR * Math.sqrt(dsq)) {
+        // Directions in which both edges leave the chain that links them.
+        const [ux, uy, vx, vy] = along <= back
+          ? [a1.x - a2.x, a1.y - a2.y, b2.x - b1.x, b2.y - b1.y]
+          : [a2.x - a1.x, a2.y - a1.y, b1.x - b2.x, b1.y - b2.y];
+        if (ux * vx + uy * vy <= 0) return;
+      }
+    }
+    const loc = { x: Math.round((px + qx) / 2), y: Math.round((py + qy) / 2) };
+    // The width spans the opening when it leaves edge a towards the opening side.
+    // Edges that (nearly) touch give no direction: fall back to testing the midpoint.
+    const cross = (a2.x - a1.x) * (qy - py) - (a2.y - a1.y) * (qx - px);
+    const spansOpening = Math.abs(cross) > 1e-6 * dist(a1, a2)
+      ? cross * openingSide[ra] > 0
+      : insideOpening((px + qx) / 2, (py + qy) / 2);
+    if (spansOpening) {
+      if (dsq < apSq) { apSq = dsq; apLoc = loc; }
+    } else if (dsq < emSq) {
+      emSq = dsq; emLoc = loc;
     }
   };
 
@@ -384,15 +472,17 @@ export function polygonNarrowestPassage(poly: Polygon, limit = Infinity): { widt
       const twiceArea = Math.abs((q.x - p.x) * (s.y - p.y) - (s.x - p.x) * (q.y - p.y));
       const longest = Math.max(dist(p, q), dist(q, s), dist(s, p));
       const alt = longest > 0 ? twiceArea / longest : 0;
-      if (alt * alt < minSq) {
-        minSq = alt * alt;
-        bestLoc = ringCentroid(ring);
+      // A triangular outer ring spans the opening; a triangular hole spans emulsion.
+      if (r === 0) {
+        if (alt * alt < apSq) { apSq = alt * alt; apLoc = ringCentroid(ring); }
+      } else if (alt * alt < emSq) {
+        emSq = alt * alt; emLoc = ringCentroid(ring);
       }
     } else if (n >= 4) {
       for (let i = 0; i < n; i++) {
         for (let j = i + 2; j < n; j++) {
           if (i === 0 && j === n - 1) continue; // wrapping adjacency
-          consider(ring[i], ring[(i + 1) % n], ring[j], ring[(j + 1) % n]);
+          consider(ring[i], ring[(i + 1) % n], ring[j], ring[(j + 1) % n], r, r, i, j);
         }
       }
     }
@@ -401,12 +491,15 @@ export function polygonNarrowestPassage(poly: Polygon, limit = Infinity): { widt
       const o = rings[r2];
       for (let i = 0; i < n; i++) {
         for (let j = 0; j < o.length; j++) {
-          consider(ring[i], ring[(i + 1) % n], o[j], o[(j + 1) % o.length]);
+          consider(ring[i], ring[(i + 1) % n], o[j], o[(j + 1) % o.length], r);
         }
       }
     }
   }
-  return { width: Math.sqrt(minSq), loc: bestLoc };
+  return {
+    aperture: { width: Math.sqrt(apSq), loc: apLoc },
+    emulsion: { width: Math.sqrt(emSq), loc: emLoc },
+  };
 }
 
 /**

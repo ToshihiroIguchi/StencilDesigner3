@@ -10,7 +10,7 @@ Static web app (SPA, pure front-end) with DXF / DWG import and DXF / PDF export.
 - **DXF:** `dxf-parser` (import), custom LWPOLYLINE & MTEXT writer (export)
 - **DWG:** GNU LibreDWG via `@mlightcad/libredwg-web` (WebAssembly worker)
 - **PDF:** `jspdf` (vector export with Noto Sans JP font embedding)
-- **Fonts:** `opentype.js` (Big Shoulders Stencil Display to aperture polygons)
+- **Fonts:** `opentype.js` (Noto Sans JP to aperture polygons)
 - **Storage:** localforage (IndexedDB multi-document store & autosave)
 - **Rendering:** HTML5 Canvas 2D
 - **Tests:** Vitest (unit) + Playwright (E2E)
