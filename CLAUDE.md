@@ -99,6 +99,7 @@ src/
     encoding.ts     — DXF text decoding (UTF-8 / legacy code pages)
     arc-fit.ts      — Export-time circular arc detection (LWPOLYLINE bulges)
     endpoint-index.ts — Nearest free line end search for chaining
+    exact-parts.ts  — Narrow parts whose lines must be joined at their exact ends
     loop-recovery.ts — Closed outlines recovered from lines that chaining left open (diagonals, doubled edges, split layers)
     layer-table.ts  — Minimal DXF LAYER table reader
     mtext.ts        — MTEXT / TEXT content decoding
