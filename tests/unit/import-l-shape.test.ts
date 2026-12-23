@@ -3,6 +3,8 @@
  */
 import { describe, it, expect } from 'vitest';
 import { importDxf, type ImportResult } from '../../src/dxf/importer';
+import { splitExactParts, type Segment } from '../../src/dxf/exact-parts';
+import { vertex } from '../../src/core/vertex';
 import { convertDwgDatabase } from '../../src/dwg/importer';
 
 type Pair = [number, number | string];
@@ -230,5 +232,68 @@ describe('L-shape from a DWG SPLINE', () => {
     expectL(convert({
       flag: 12, degree: 1, controlPoints: xyz(L), knots: linearKnots(6), weights: L.map(() => 0),
     }));
+  });
+});
+
+describe('joining lines that do not meet exactly', () => {
+  type Line = [[number, number], [number, number], string?];
+  const importLines = (lines: Line[]) => importDxf(dxf(...lines.map(([a, b, layer]) =>
+    line(a, b).map((pair): Pair => (pair[0] === 8 ? [8, layer ?? 'A'] : pair)))));
+  /** Every rotation of the drawing order, forwards and backwards. */
+  const orders = (lines: Line[]): Line[][] => lines.flatMap((_, k) => {
+    const order = [...lines.slice(k), ...lines.slice(0, k)];
+    return [order, [...order].reverse()];
+  });
+  const square = (d: number): Line[] => {
+    const p: Array<[number, number]> = [[d, d], [5 + d, d], [5 + d, 5 + d], [d, 5 + d]];
+    return p.map((a, i): Line => [a, p[(i + 1) % 4]]);
+  };
+  /** A 5 mm square whose last side ends 5 um short of the start. */
+  const gapped: Line[] = [[[0, 0], [5, 0]], [[5, 0], [5, 5]], [[5, 5], [0, 5]], [[0, 5], [0, 0.005]]];
+
+  it('does not fill the space between the two copies of a doubled line', async () => {
+    for (const lines of orders([[[0, 0], [5, 0]], [[0, 0.005], [5, 0.005]]])) {
+      const { polygons, openPaths } = await importLines(lines);
+      expect(polygons).toHaveLength(0);
+      expect(openPaths).toHaveLength(1);
+    }
+  });
+
+  it('adds no edge to a sharp corner with a small gap', async () => {
+    for (const lines of orders([[[0, 0], [5, 0]], [[5, 0], [5, 2.5]], [[5, 2.5], [0, 0.005]]])) {
+      const { polygons } = await importLines(lines);
+      expect(polygons.map((p) => p.outer.length)).toEqual([3]);
+    }
+  });
+
+  it('imports an outline doubled 1 um apart as one solid shape', async () => {
+    for (const lines of orders([...square(0), ...square(0.001)])) {
+      const { polygons } = await importLines(lines);
+      expect(polygons).toHaveLength(1);
+      expect(polygons[0].holes).toHaveLength(0);
+      expect(Math.abs(ringArea(polygons[0].outer) - 25e6)).toBeLessThan(20_000);
+    }
+  });
+
+  it('keeps an outline with a gap in its own layer when another layer crosses it', async () => {
+    for (const lines of orders([...gapped, [[5, 0], [8, -3]], [[5, 0], [0, 5], 'B']])) {
+      const { polygons } = await importLines(lines);
+      expect(polygons).toHaveLength(1);
+      expect(Math.abs(ringArea(polygons[0].outer) - 25e6)).toBeLessThan(20_000);
+    }
+  });
+
+  it('does not close an exact loop inside a group that still has a gap', () => {
+    const seg = ([a, b]: Line): Segment => [
+      vertex(a[0] * 1000, a[1] * 1000), vertex(b[0] * 1000, b[1] * 1000),
+    ];
+    // The 5 um chamfer would need exact joining, but the gap at the first corner comes first.
+    const chamfer: Line[] = [
+      [[0, 0], [5, 0]], [[5, 0], [5, 4.995]], [[5, 4.995], [4.995, 5]], [[4.995, 5], [0, 5]], [[5, 0], [0, 5]],
+    ];
+    const open = [...chamfer, [[0, 5], [0, 0.005]] as Line].map(seg);
+    expect(splitExactParts(open, 1.5, 10, 10).exactParts).toEqual([]);
+    const closed = [...chamfer, [[0, 5], [0, 0]] as Line].map(seg);
+    expect(splitExactParts(closed, 1.5, 10, 10).exactParts).toHaveLength(6);
   });
 });

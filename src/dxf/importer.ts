@@ -1,6 +1,7 @@
 import type { Polygon, Ring, Layer, Vertex, Annotation, Point } from '../types';
 import { dedupePoints } from '../core/reference';
 import { EndpointIndex } from './endpoint-index';
+import { shortEdgeTest, splitExactParts } from './exact-parts';
 import { recoverLoops, type LoopEdge } from './loop-recovery';
 import { decodeMtext, decodePercentCodes, decodeUnicodeEscapes, estimateTextExtentUm, topLeftOffset } from './mtext';
 import { newId } from '../types';
@@ -390,35 +391,26 @@ export function repairSelfIntersectingRing(ring: Ring): Ring[] {
 const EXACT_TOUCH_UM = 1.5;
 
 /**
- * True when the lines p-a and b-q, whose ends a and b nearly touch, run side by side away
- * from there. a and b are then the two corners at the tip of a narrow shape, not one point.
- */
-function isNarrowTip(p: Point, a: Point, b: Point, q: Point): boolean {
-  if (dist(a, b) <= EXACT_TOUCH_UM) return false;
-  const ux = p.x - a.x;
-  const uy = p.y - a.y;
-  const vx = q.x - b.x;
-  const vy = q.y - b.y;
-  return ux * vx + uy * vy > Math.abs(ux * vy - uy * vx);
-}
-
-/**
- * Joins segments into closed rings and open chains. Outlines whose lines meet exactly are
- * taken first; only what they leave open is joined across the default and the given gap
- * tolerance. Joining everything across gaps would skip the short edge at the tip of a
- * narrow shape, because both of its ends are within reach.
+ * Joins segments into closed rings and open chains. Where corners are closer together than the
+ * default tolerance, as at the tip of a narrow shape, outlines whose lines meet exactly are
+ * taken first; the rest is joined across the default and the given gap tolerance.
+ * `isShortEdge` tells whether a line is drawn between two points, on any layer.
  */
 function chainSegments(
   segments: [Vertex, Vertex][],
   gapToleranceUm = DEFAULT_GAP_TOLERANCE_UM,
+  isShortEdge: (a: Vertex, b: Vertex) => boolean = () => false,
 ): { rings: Ring[]; openChains: Vertex[][] } {
+  const tolerance = Math.max(DEFAULT_GAP_TOLERANCE_UM, gapToleranceUm);
   const toSegments = (chain: Vertex[]) => chain.slice(1).map((v, i): [Vertex, Vertex] => [chain[i], v]);
+  const split = splitExactParts(segments, EXACT_TOUCH_UM, DEFAULT_GAP_TOLERANCE_UM, tolerance);
 
   const rings: Ring[] = [];
-  let rest = segments;
+  let rest = split.exactParts;
   // Identical ends first, so that lines of about 1 µm keep their order.
   for (const touch of [0, EXACT_TOUCH_UM]) {
-    const exact = joinSegments(rest, touch, touch);
+    if (rest.length === 0) break;
+    const exact = joinSegments(rest, touch, touch, isShortEdge, split.isCorner);
     // A line drawn twice comes back as a ring of two points, which is no outline.
     rings.push(...exact.rings.filter((ring) => ring.length >= 3));
     const open = [
@@ -437,7 +429,7 @@ function chainSegments(
     ];
   }
 
-  const joined = joinSegments(rest, DEFAULT_GAP_TOLERANCE_UM, Math.max(DEFAULT_GAP_TOLERANCE_UM, gapToleranceUm));
+  const joined = joinSegments([...split.rest, ...rest], DEFAULT_GAP_TOLERANCE_UM, tolerance, isShortEdge, split.isCorner);
   return { rings: [...rings, ...joined.rings], openChains: joined.openChains };
 }
 
@@ -451,9 +443,12 @@ function joinSegments(
   segments: [Vertex, Vertex][],
   touch: number,
   tolerance: number,
+  isShortEdge: (a: Vertex, b: Vertex) => boolean,
+  isCorner: (p: Vertex) => boolean,
 ): { rings: Ring[]; openChains: Vertex[][] } {
   if (segments.length === 0) return { rings: [], openChains: [] };
 
+  const areTwoCorners = (a: Vertex, b: Vertex) => isShortEdge(a, b) || (isCorner(a) && isCorner(b));
   // An end is numbered 2 * segment index + end (0: first point, 1: second point).
   // Among equally near ends, the index prefers the earlier one in this order: by
   // tolerance-sized cell (x, then y), then by number.
@@ -468,12 +463,15 @@ function joinSegments(
   const ends = new EndpointIndex(byPreference.map((end) => points[end]));
 
   function findNearest(p: Vertex): { idx: number; end: 0 | 1; distance: number } | null {
-    // An end drawn at the same point comes first; otherwise all within touch count as touching.
-    const same = Math.min(EXACT_TOUCH_UM, touch);
-    const found = ends.nearest(p, 0, 0)
-      ?? ends.nearest(p, same, same)
-      ?? ends.nearest(p, tolerance, touch);
+    // All ends within touch count as touching, except that a step from one corner to another
+    // must not replace a line drawn from exactly here.
+    let found = ends.nearest(p, tolerance, touch);
     if (!found) return null;
+    const q = points[byPreference[found.id]];
+    if (found.distance === 0 && dist(p, q) > 0 && areTwoCorners(p, q)) {
+      const same = Math.min(EXACT_TOUCH_UM, touch);
+      found = ends.nearest(p, 0, 0) ?? ends.nearest(p, same, same) ?? found;
+    }
     const end = byPreference[found.id];
     return { idx: end >> 1, end: (end & 1) as 0 | 1, distance: found.distance };
   }
@@ -508,15 +506,14 @@ function joinSegments(
       take(next.idx);
       const near = segments[next.idx][next.end];
       const far = segments[next.idx][next.end === 0 ? 1 : 0];
-      if (next.distance > 0 || isNarrowTip(chain[chain.length - 2], tail, near, far)) chain.push(near);
+      if (next.distance > 0 || isShortEdge(tail, near)) chain.push(near);
       chain.push(far);
     }
 
     const closing = dist(chain[0], chain[chain.length - 1]);
     if (chain.length >= 3 && closing <= tolerance) {
       // Drop the closing duplicate; across a wider gap both ends are real vertices.
-      const n = chain.length;
-      if (closing <= touch && !isNarrowTip(chain[n - 2], chain[n - 1], chain[0], chain[1])) chain.pop();
+      if (closing <= touch && !isShortEdge(chain[chain.length - 1], chain[0])) chain.pop();
       // Repair self-intersection if present
       const repaired = repairSelfIntersectingRing(chain);
       rings.push(...repaired);
@@ -529,27 +526,19 @@ function joinSegments(
 }
 
 /**
- * Checks whether two rings are geometric duplicates (identical vertices).
+ * Checks whether two rings are geometric duplicates: the same vertices to within 1 µm, from
+ * any starting vertex and in either direction.
  */
 function ringsAreDuplicate(r1: Ring, r2: Ring): boolean {
   if (r1.length !== r2.length) return false;
   const n = r1.length;
-  let matchForward = true;
-  for (let i = 0; i < n; i++) {
-    if (Math.abs(r1[i].x - r2[i].x) > 1 || Math.abs(r1[i].y - r2[i].y) > 1) {
-      matchForward = false;
-      break;
-    }
+  const same = (p: Point, q: Point) => Math.abs(p.x - q.x) <= 1 && Math.abs(p.y - q.y) <= 1;
+  for (let start = 0; start < n; start++) {
+    if (!same(r1[0], r2[start])) continue;
+    if (r1.every((p, i) => same(p, r2[(start + i) % n]))) return true;
+    if (r1.every((p, i) => same(p, r2[(start - i + n) % n]))) return true;
   }
-  if (matchForward) return true;
-  let matchReverse = true;
-  for (let i = 0; i < n; i++) {
-    if (Math.abs(r1[i].x - r2[n - 1 - i].x) > 1 || Math.abs(r1[i].y - r2[n - 1 - i].y) > 1) {
-      matchReverse = false;
-      break;
-    }
-  }
-  return matchReverse;
+  return false;
 }
 
 /** Keeps the first of every group of duplicate rings, in the original order. */
@@ -636,9 +625,9 @@ function recoverOpenLoops(
 ): number {
   /** Runs one search and returns how many groups were too large to search. */
   const run = (layers: string[], touchUm: number): number => {
-    const lines: LoopEdge[] = [];
+    let lines: LoopEdge[] = [];
     const owners: Array<{ layer: string; chain: Vertex[] }> = [];
-    const ownerOfLine: number[] = [];
+    let ownerOfLine: number[] = [];
     for (const layer of layers) {
       for (const chain of openByLayer.get(layer) ?? []) {
         owners.push({ layer, chain });
@@ -647,6 +636,14 @@ function recoverOpenLoops(
           ownerOfLine.push(owners.length - 1);
         }
       }
+    }
+    if (touchUm < DEFAULT_GAP_TOLERANCE_UM) {
+      // Only where corners are close together; elsewhere a loop could split an outline with a gap.
+      const segments = lines.map(({ a, b }): [Vertex, Vertex] => [a, b]);
+      const { exactParts } = splitExactParts(segments, touchUm, DEFAULT_GAP_TOLERANCE_UM, DEFAULT_GAP_TOLERANCE_UM);
+      const exact = new Set(exactParts);
+      lines = lines.filter((_, i) => exact.has(segments[i]));
+      ownerOfLine = ownerOfLine.filter((_, i) => exact.has(segments[i]));
     }
     const { groups, skipped } = recoverLoops(lines, touchUm);
     if (groups.length === 0) return skipped;
@@ -676,12 +673,15 @@ function recoverOpenLoops(
 
   // Lines that meet exactly come first: the wider distance would merge the two corners at
   // the tip of a narrow shape.
+  const distances = [EXACT_TOUCH_UM, DEFAULT_GAP_TOLERANCE_UM];
+  // Every search sees the groups that were too large before again.
   let skipped = 0;
-  for (const touchUm of [EXACT_TOUCH_UM, DEFAULT_GAP_TOLERANCE_UM]) {
+  for (const touchUm of distances) {
     let perLayer = 0;
     for (const layer of [...openByLayer.keys()]) perLayer += run([layer], touchUm);
-    // Every later search sees the groups that were too large before again.
     skipped = Math.max(skipped, perLayer);
+  }
+  for (const touchUm of distances) {
     if (openByLayer.size > 1) skipped = Math.max(skipped, run([...openByLayer.keys()], touchUm));
   }
   return skipped;
@@ -982,8 +982,9 @@ export function buildImportResult(
       if (!layerGroups.has(layer)) layerGroups.set(layer, []);
       layerGroups.get(layer)!.push(seg);
     }
+    const isShortEdge = shortEdgeTest(segments.map(({ seg }) => seg), EXACT_TOUCH_UM, DEFAULT_GAP_TOLERANCE_UM);
     for (const [layer, segs] of layerGroups) {
-      const { rings, openChains } = chainSegments(segs, options.gapToleranceUm);
+      const { rings, openChains } = chainSegments(segs, options.gapToleranceUm, isShortEdge);
       for (const ring of rings) {
         chainedRings.push({ ring, layer });
       }
