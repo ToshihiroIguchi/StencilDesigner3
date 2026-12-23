@@ -502,3 +502,23 @@ describe('convertDwgDatabase: spline closedness', () => {
     expect(result.openPaths).toHaveLength(0);
   });
 });
+
+describe('convertDwgDatabase: spline-fitted polylines', () => {
+  it.each(['POLYLINE2D', 'POLYLINE3D'])('leaves the frame control points out of a %s', async (type) => {
+    const { convertDwgDatabase } = await import('../../src/dwg/importer');
+    const at = (flag: number) => ([x, y]: number[]) => ({ x, y, z: 0, bulge: 0, flag });
+    const result = convertDwgDatabase({
+      tables: { BLOCK_RECORD: { entries: [] }, LAYER: { entries: [] } },
+      entities: [{
+        type, layer: '0', handle: '1', flag: 1 | 4,
+        vertices: [
+          ...[[-5, -5], [15, -5], [15, 15]].map(at(16)),
+          ...[[0, 0], [10, 0], [10, 10], [0, 10]].map(at(8)),
+        ],
+      }],
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    } as any);
+    expect(result.polygons).toHaveLength(1);
+    expect(result.polygons[0].outer).toHaveLength(4);
+  });
+});

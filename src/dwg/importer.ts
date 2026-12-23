@@ -75,6 +75,16 @@ const DWG_LWPOLYLINE_CLOSED = 512;
  * ends meet is closed as well.
  */
 const DWG_SPLINE_CLOSED = 4;
+/**
+ * Vertex flag of a control point of a spline-fitted polyline. These points form the frame
+ * of the curve and are not part of the drawn outline.
+ */
+const DWG_VERTEX_SPLINE_CONTROL = 16;
+
+/** Vertices of a polyline that lie on its outline. */
+function outlineVertices<T extends object>(verts: T[] | undefined): T[] {
+  return (verts ?? []).filter((v) => !(((v as { flag?: number }).flag ?? 0) & DWG_VERTEX_SPLINE_CONTROL));
+}
 
 /** Applies the matrix to an mm-space point, then rounds to µm with scale and Y-flips into a Vertex. */
 function toVertex(m: Mat, x: number, y: number, scale = 1000): Vertex | null {
@@ -239,7 +249,7 @@ export function convertDwgDatabase(db: DwgDatabase, options: BuildImportOptions 
         case 'POLYLINE2D': {
           const e = entity as DwgPolyline2dEntity;
           const isClosed = !!(e.flag & 1);
-          const mm = expandVertsMm(mirrorPolyVerts(e.vertices ?? [], isOcsMirrored(e.extrusionDirection)), isClosed);
+          const mm = expandVertsMm(mirrorPolyVerts(outlineVertices(e.vertices), isOcsMirrored(e.extrusionDirection)), isClosed);
           const verts = toVertices(matrix, mm, scale);
           if (isClosed) closedRings.push({ ring: verts, layer });
           else pushSegments(verts, layer, segments);
@@ -248,7 +258,7 @@ export function convertDwgDatabase(db: DwgDatabase, options: BuildImportOptions 
         case 'POLYLINE3D': {
           const e = entity as DwgPolyline3dEntity;
           const isClosed = !!(e.flag & 1);
-          const mm: Pt[] = (e.vertices ?? []).map((v) => ({ x: v.x, y: v.y }));
+          const mm: Pt[] = outlineVertices(e.vertices).map((v) => ({ x: v.x, y: v.y }));
           const verts = toVertices(matrix, mm, scale);
           if (isClosed) closedRings.push({ ring: verts, layer });
           else pushSegments(verts, layer, segments);

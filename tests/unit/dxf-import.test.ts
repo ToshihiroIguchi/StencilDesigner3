@@ -499,3 +499,19 @@ describe('importDxf - extended units', () => {
     expect(r.unitAssumed).toBe(false);
   });
 });
+
+describe('importDxf: spline-fitted POLYLINE', () => {
+  it('leaves the frame control points out of the outline', async () => {
+    const vertex = (flag: number) => ([x, y]: number[]) => `0\nVERTEX\n8\n0\n10\n${x}\n20\n${y}\n70\n${flag}`;
+    const dxf = [
+      '0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n0\nSECTION\n2\nENTITIES',
+      '0\nPOLYLINE\n8\n0\n66\n1\n70\n5',
+      ...[[-5, -5], [15, -5], [15, 15]].map(vertex(16)),
+      ...[[0, 0], [10, 0], [10, 10], [0, 10]].map(vertex(8)),
+      '0\nSEQEND\n0\nENDSEC\n0\nEOF',
+    ].join('\n');
+    const result = await importDxf(dxf);
+    expect(result.polygons).toHaveLength(1);
+    expect(result.polygons[0].outer).toHaveLength(4);
+  });
+});
