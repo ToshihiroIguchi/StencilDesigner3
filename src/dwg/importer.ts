@@ -14,6 +14,7 @@ import { vertex } from '../core/vertex';
 import {
   buildImportResult,
   resolveUnitScale,
+  samePointTolerance,
   type ImportResult,
   type BuildImportOptions,
   createTextAnnotation,
@@ -56,6 +57,7 @@ import {
   expandVertsMm,
   bsplinePointsMm,
   fitSplinePointsMm,
+  splinePointsMm,
   ellipsePointsMm,
   type Pt,
 } from '../core/curve-approx';
@@ -307,33 +309,8 @@ export function convertDwgDatabase(db: DwgDatabase, options: BuildImportOptions 
         case 'SPLINE': {
           const e = entity as DwgSplineEntity;
           const isClosed = !!(e.flag & DWG_SPLINE_CLOSED);
-          let mm: Pt[] | null = null;
-
-          if ((e.controlPoints?.length ?? 0) >= 2
-            && e.knots?.length === (e.controlPoints.length + e.degree + 1)) {
-            mm = bsplinePointsMm(
-              e.degree,
-              e.controlPoints.map((p) => ({ x: p.x, y: p.y })),
-              e.knots,
-              e.weights,
-              isClosed,
-            );
-          }
-
-          if (mm === null && (e.fitPoints?.length ?? 0) >= 2) {
-            mm = fitSplinePointsMm(
-              e.fitPoints.map((p) => ({ x: p.x, y: p.y })),
-              isClosed,
-            );
-          }
-
-          if (mm === null) {
-            const src = (e.fitPoints?.length ?? 0) >= 2 ? e.fitPoints : (e.controlPoints ?? []);
-            if (src.length < 2) break;
-            mm = src.map((p) => ({ x: p.x, y: p.y }));
-          }
-
-          if (mm.length < 2) break;
+          const mm = splinePointsMm(e, isClosed, samePointTolerance(matrix, scale));
+          if (mm === null) break;
           const verts = toVertices(matrix, mm, scale);
           const endsMeet = verts.length > 1
             && verts[0].x === verts[verts.length - 1].x
