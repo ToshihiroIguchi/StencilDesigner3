@@ -1081,11 +1081,13 @@ export async function importDxf(dxfText: string, options: BuildImportOptions = {
           && (ent.is3dPolyline || ent.is3dPolygonMesh || ent.isPolyfaceMesh);
         const mirrored = !wcsVertices
           && ocsMirrored(ent.type === 'POLYLINE' ? ent.extrusionDirection?.z : ent.extrusionDirectionZ);
+        // Control points of a spline-fitted POLYLINE frame the curve and are not part of it.
+        const outline = (ent.vertices ?? []).filter((v: { splineControlPoint?: boolean }) => !v.splineControlPoint);
         const srcVerts: Array<{ x: number; y: number; bulge?: number }> = mirrored
-          ? (ent.vertices ?? []).map((v: { x: number; y: number; bulge?: number }) => ({
+          ? outline.map((v: { x: number; y: number; bulge?: number }) => ({
             x: -v.x, y: v.y, bulge: v.bulge === undefined ? undefined : -v.bulge,
           }))
-          : ent.vertices ?? [];
+          : outline;
         const pts = expandVertsMm(srcVerts, isClosed);
         const verts = toScreenVertices(matrix, pts, scale);
         if (isClosed) {
