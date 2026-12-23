@@ -129,6 +129,63 @@ describe('L-shape from a DXF SPLINE', () => {
   });
 });
 
+describe('narrow L-shape from separate lines', () => {
+  // Both corners at the tip of an arm are within the 10 um distance at which line ends touch.
+  // Skipping the short edge between them gave a filled pickaxe with a line left at its tip.
+  type Point = [number, number];
+  const permutations = (a: number[]): number[][] => (a.length < 2 ? [a]
+    : a.flatMap((x, i) => permutations([...a.slice(0, i), ...a.slice(i + 1)]).map((p) => [x, ...p])));
+  const outline = (w: number): Point[] => [[0, 0], [1, 0], [1, w], [w, w], [w, 1], [0, 1]];
+  const edges = (w: number): Pair[][] =>
+    outline(w).map((p, i, all) => line(p, all[(i + 1) % 6]));
+  const corners = (r: ImportResult) => r.polygons.map((p) => p.outer.map((v) => `${v.x},${-v.y}`.replace('-0', '0')).sort());
+  const expected = (w: number) => [outline(w).map(([x, y]) => `${x * 1000},${y * 1000}`).sort()];
+
+  it.each([0.005, 0.008, 0.01, 0.011])('keeps the tips of %f mm arms in any line order', async (w) => {
+    const lines = edges(w);
+    for (const order of permutations([0, 1, 2, 3, 4, 5]).filter((_, i) => i % 12 === 0)) {
+      const result = await importDxf(dxf(...order.map((i) => lines[i])));
+      expect(corners(result)).toEqual(expected(w));
+      expect(result.openPaths ?? []).toEqual([]);
+    }
+  });
+
+  it('keeps the tips when a line is doubled or a stray line touches a corner', async () => {
+    const lines = edges(0.008);
+    const extras = [lines[0], lines[1], line([1, 0], [1.5, -0.3])];
+    for (const extra of extras) {
+      for (let at = 0; at <= 6; at++) {
+        const result = await importDxf(dxf(...lines.slice(0, at), extra, ...lines.slice(at)));
+        expect(corners(result)).toEqual(expected(0.008));
+      }
+    }
+  });
+
+  it('keeps rounded tips made of very short lines', async () => {
+    const w = 0.008;
+    const cap = (cx: number, cy: number, from: number): Point[] => Array.from({ length: 9 }, (_, i) => {
+      const angle = from + (Math.PI * i) / 8;
+      return [cx + (w / 2) * Math.cos(angle), cy + (w / 2) * Math.sin(angle)];
+    });
+    const pts: Point[] = [[0, 0], ...cap(1, w / 2, -Math.PI / 2), [w, w], ...cap(w / 2, 1, 0)];
+    const lines = pts.map((p, i) => line(p, pts[(i + 1) % pts.length]));
+    for (let start = 0; start < lines.length; start++) {
+      for (const step of [1, 3, 11]) { // steps coprime with the 20 lines give other orders
+        const ordered = lines.map((_, i) => lines[(start + i * step) % lines.length]);
+        const { polygons } = await importDxf(dxf(...ordered));
+        expect(polygons).toHaveLength(1);
+        expect(Math.abs(ringArea(polygons[0].outer) - 15_986)).toBeLessThan(400);
+      }
+    }
+  });
+
+  it('keeps the tips when their edges are on another layer', async () => {
+    const lines = edges(0.008).map((e, i) => (i === 1 || i === 4
+      ? e.map((pair): Pair => (pair[0] === 8 ? [8, 'B'] : pair)) : e));
+    expect(corners(await importDxf(dxf(...lines)))).toEqual(expected(0.008));
+  });
+});
+
 describe('L-shape with an elliptical corner', () => {
   it('draws the arc on the right side when its normal points down', async () => {
     // Centre (6, 6), radius 2, from (4, 6) to (6, 4); seen from below the sweep is 180 to 270 degrees mirrored.
