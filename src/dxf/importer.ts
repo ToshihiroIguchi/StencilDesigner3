@@ -386,25 +386,81 @@ export function repairSelfIntersectingRing(ring: Ring): Ring[] {
   return result.length > 0 ? result : [ring];
 }
 
+/** Ends this close are the same drawn point; the rest is rounding to whole µm. */
+const EXACT_TOUCH_UM = 1.5;
+
 /**
- * Chains open segments into closed rings using a spatial endpoint index
- * (about O(n log n)). Each step joins the nearest free endpoint within the gap
- * tolerance; gaps wider than the default are bridged with a straight edge so
- * that no drawn vertex is lost. Also returns the chains that could not be closed.
+ * True when the lines p-a and b-q, whose ends a and b nearly touch, run side by side away
+ * from there. a and b are then the two corners at the tip of a narrow shape, not one point.
+ */
+function isNarrowTip(p: Point, a: Point, b: Point, q: Point): boolean {
+  if (dist(a, b) <= EXACT_TOUCH_UM) return false;
+  const ux = p.x - a.x;
+  const uy = p.y - a.y;
+  const vx = q.x - b.x;
+  const vy = q.y - b.y;
+  return ux * vx + uy * vy > Math.abs(ux * vy - uy * vx);
+}
+
+/**
+ * Joins segments into closed rings and open chains. Outlines whose lines meet exactly are
+ * taken first; only what they leave open is joined across the default and the given gap
+ * tolerance. Joining everything across gaps would skip the short edge at the tip of a
+ * narrow shape, because both of its ends are within reach.
  */
 function chainSegments(
   segments: [Vertex, Vertex][],
   gapToleranceUm = DEFAULT_GAP_TOLERANCE_UM,
 ): { rings: Ring[]; openChains: Vertex[][] } {
+  const toSegments = (chain: Vertex[]) => chain.slice(1).map((v, i): [Vertex, Vertex] => [chain[i], v]);
+
+  const rings: Ring[] = [];
+  let rest = segments;
+  // Identical ends first, so that lines of about 1 µm keep their order.
+  for (const touch of [0, EXACT_TOUCH_UM]) {
+    const exact = joinSegments(rest, touch, touch);
+    // A line drawn twice comes back as a ring of two points, which is no outline.
+    rings.push(...exact.rings.filter((ring) => ring.length >= 3));
+    const open = [
+      ...exact.openChains,
+      ...exact.rings.filter((ring) => ring.length < 3).map((ring) => [...ring, ring[0]]),
+    ].flatMap(toSegments);
+
+    const { groups } = recoverLoops(open.map(([a, b]) => ({ a, b, layer: '' })), touch);
+    const recovered = new Set(groups.flatMap((group) => group.edges));
+    for (const group of groups) {
+      for (const { ring } of group.rings) rings.push(...repairSelfIntersectingRing(ring));
+    }
+    rest = [
+      ...open.filter((_, i) => !recovered.has(i)),
+      ...groups.flatMap((group) => group.paths.flatMap(({ points }) => toSegments(points))),
+    ];
+  }
+
+  const joined = joinSegments(rest, DEFAULT_GAP_TOLERANCE_UM, Math.max(DEFAULT_GAP_TOLERANCE_UM, gapToleranceUm));
+  return { rings: [...rings, ...joined.rings], openChains: joined.openChains };
+}
+
+/**
+ * Chains open segments into closed rings using a spatial endpoint index
+ * (about O(n log n)). Each step joins the nearest free endpoint within the
+ * tolerance; gaps wider than the touching distance are bridged with a straight edge so
+ * that no drawn vertex is lost. Also returns the chains that could not be closed.
+ */
+function joinSegments(
+  segments: [Vertex, Vertex][],
+  touch: number,
+  tolerance: number,
+): { rings: Ring[]; openChains: Vertex[][] } {
   if (segments.length === 0) return { rings: [], openChains: [] };
 
-  const tolerance = Math.max(DEFAULT_GAP_TOLERANCE_UM, gapToleranceUm);
   // An end is numbered 2 * segment index + end (0: first point, 1: second point).
   // Among equally near ends, the index prefers the earlier one in this order: by
   // tolerance-sized cell (x, then y), then by number.
   const points = segments.flatMap(([a, b]) => [a, b]);
-  const cellX = points.map((p) => Math.round(p.x / tolerance));
-  const cellY = points.map((p) => Math.round(p.y / tolerance));
+  const cellSize = Math.max(1, tolerance);
+  const cellX = points.map((p) => Math.round(p.x / cellSize));
+  const cellY = points.map((p) => Math.round(p.y / cellSize));
   const byPreference = points.map((_, i) => i)
     .sort((i, j) => cellX[i] - cellX[j] || cellY[i] - cellY[j] || i - j);
   const rank = new Int32Array(points.length);
@@ -412,8 +468,11 @@ function chainSegments(
   const ends = new EndpointIndex(byPreference.map((end) => points[end]));
 
   function findNearest(p: Vertex): { idx: number; end: 0 | 1; distance: number } | null {
-    // Ends within the default tolerance all count as touching.
-    const found = ends.nearest(p, tolerance, DEFAULT_GAP_TOLERANCE_UM);
+    // An end drawn at the same point comes first; otherwise all within touch count as touching.
+    const same = Math.min(EXACT_TOUCH_UM, touch);
+    const found = ends.nearest(p, 0, 0)
+      ?? ends.nearest(p, same, same)
+      ?? ends.nearest(p, tolerance, touch);
     if (!found) return null;
     const end = byPreference[found.id];
     return { idx: end >> 1, end: (end & 1) as 0 | 1, distance: found.distance };
@@ -441,20 +500,23 @@ function chainSegments(
       // Back at the start after a real loop (at least three corners): the shape is complete.
       // Going on would swallow whatever else touches this point, such as a diagonal or a
       // doubled edge, and leave the whole outline open.
-      if (chain.length >= 4 && dist(chain[0], tail) <= DEFAULT_GAP_TOLERANCE_UM) break;
+      if (chain.length >= 4 && dist(chain[0], tail) <= touch) break;
       const next = findNearest(tail);
       // Do not bridge a gap when the start of the chain is at least as near.
       const closing = dist(chain[0], tail);
       if (!next || (next.distance > 0 && chain.length >= 3 && closing <= next.distance)) break;
       take(next.idx);
-      if (next.distance > 0) chain.push(segments[next.idx][next.end]);
-      chain.push(segments[next.idx][next.end === 0 ? 1 : 0]);
+      const near = segments[next.idx][next.end];
+      const far = segments[next.idx][next.end === 0 ? 1 : 0];
+      if (next.distance > 0 || isNarrowTip(chain[chain.length - 2], tail, near, far)) chain.push(near);
+      chain.push(far);
     }
 
     const closing = dist(chain[0], chain[chain.length - 1]);
     if (chain.length >= 3 && closing <= tolerance) {
       // Drop the closing duplicate; across a wider gap both ends are real vertices.
-      if (closing <= DEFAULT_GAP_TOLERANCE_UM) chain.pop();
+      const n = chain.length;
+      if (closing <= touch && !isNarrowTip(chain[n - 2], chain[n - 1], chain[0], chain[1])) chain.pop();
       // Repair self-intersection if present
       const repaired = repairSelfIntersectingRing(chain);
       rings.push(...repaired);
@@ -573,7 +635,7 @@ function recoverOpenLoops(
   rings: Array<{ ring: Ring; layer: string }>,
 ): number {
   /** Runs one search and returns how many groups were too large to search. */
-  const run = (layers: string[]): number => {
+  const run = (layers: string[], touchUm: number): number => {
     const lines: LoopEdge[] = [];
     const owners: Array<{ layer: string; chain: Vertex[] }> = [];
     const ownerOfLine: number[] = [];
@@ -586,7 +648,7 @@ function recoverOpenLoops(
         }
       }
     }
-    const { groups, skipped } = recoverLoops(lines, DEFAULT_GAP_TOLERANCE_UM);
+    const { groups, skipped } = recoverLoops(lines, touchUm);
     if (groups.length === 0) return skipped;
 
     const replaced = new Set<number>();
@@ -612,10 +674,16 @@ function recoverOpenLoops(
     return skipped;
   };
 
+  // Lines that meet exactly come first: the wider distance would merge the two corners at
+  // the tip of a narrow shape.
   let skipped = 0;
-  for (const layer of [...openByLayer.keys()]) skipped += run([layer]);
-  // The search over all layers sees every group of the single-layer searches again.
-  if (openByLayer.size > 1) skipped = Math.max(skipped, run([...openByLayer.keys()]));
+  for (const touchUm of [EXACT_TOUCH_UM, DEFAULT_GAP_TOLERANCE_UM]) {
+    let perLayer = 0;
+    for (const layer of [...openByLayer.keys()]) perLayer += run([layer], touchUm);
+    // Every later search sees the groups that were too large before again.
+    skipped = Math.max(skipped, perLayer);
+    if (openByLayer.size > 1) skipped = Math.max(skipped, run([...openByLayer.keys()], touchUm));
+  }
   return skipped;
 }
 
