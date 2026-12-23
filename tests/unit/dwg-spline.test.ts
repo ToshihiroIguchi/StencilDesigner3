@@ -454,7 +454,7 @@ describe('convertDwgDatabase: regression with smooth splines', () => {
           handle: '1',
           ownerBlockRecordSoftId: '0',
           transparencyType: 0,
-          flag: 1,        // closed
+          flag: 4 | 9,    // closed, fit points
           degree: 3,
           knots: [],
           weights: undefined,
@@ -467,5 +467,38 @@ describe('convertDwgDatabase: regression with smooth splines', () => {
 
     // Should not throw.
     expect(() => convertDwgDatabase(fakeDb)).not.toThrow();
+  });
+});
+
+describe('convertDwgDatabase: spline closedness', () => {
+  const convert = async (flag: number, fitPts: Array<[number, number]>) => {
+    const { convertDwgDatabase } = await import('../../src/dwg/importer');
+    return convertDwgDatabase({
+      tables: { BLOCK_RECORD: { entries: [] }, LAYER: { entries: [] } },
+      entities: [{
+        type: 'SPLINE', layer: '0', handle: '1', flag, degree: 3, knots: [],
+        controlPoints: [], fitPoints: fitPts.map(([x, y]) => ({ x, y, z: 0 })),
+      }],
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    } as any);
+  };
+
+  // 9 is what libredwg reports for every open fit-point spline.
+  it('keeps an open fit-point spline open', async () => {
+    const result = await convert(9, [[0, 0], [10, 0], [10, 10]]);
+    expect(result.polygons).toHaveLength(0);
+    expect(result.openPaths).toHaveLength(1);
+  });
+
+  it('closes a spline that has the closed bit', async () => {
+    const result = await convert(4 | 9, [[0, 0], [10, 0], [10, 10], [0, 10]]);
+    expect(result.polygons).toHaveLength(1);
+    expect(result.openPaths).toHaveLength(0);
+  });
+
+  it('closes a spline whose ends meet', async () => {
+    const result = await convert(9, [[0, 0], [10, 0], [10, 10], [0, 10], [0, 0]]);
+    expect(result.polygons).toHaveLength(1);
+    expect(result.openPaths).toHaveLength(0);
   });
 });

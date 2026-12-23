@@ -69,6 +69,12 @@ export { bsplinePointsMm, fitSplinePointsMm };
  * 16, "has bulges", as in 528).
  */
 const DWG_LWPOLYLINE_CLOSED = 512;
+/**
+ * Closed bit of DWG spline flags, which are not DXF group 70: there bit 1 means
+ * "defined by fit points". Older files have no closed bit (8 or 9), so a spline whose
+ * ends meet is closed as well.
+ */
+const DWG_SPLINE_CLOSED = 4;
 
 /** Applies the matrix to an mm-space point, then rounds to µm with scale and Y-flips into a Vertex. */
 function toVertex(m: Mat, x: number, y: number, scale = 1000): Vertex | null {
@@ -290,7 +296,7 @@ export function convertDwgDatabase(db: DwgDatabase, options: BuildImportOptions 
         }
         case 'SPLINE': {
           const e = entity as DwgSplineEntity;
-          const isClosed = !!(e.flag & 1);
+          const isClosed = !!(e.flag & DWG_SPLINE_CLOSED);
           let mm: Pt[] | null = null;
 
           if ((e.controlPoints?.length ?? 0) >= 2
@@ -319,13 +325,12 @@ export function convertDwgDatabase(db: DwgDatabase, options: BuildImportOptions 
 
           if (mm.length < 2) break;
           const verts = toVertices(matrix, mm, scale);
-          if (isClosed) {
-            const ring = (verts.length > 1
-              && verts[0].x === verts[verts.length - 1].x
-              && verts[0].y === verts[verts.length - 1].y)
-              ? verts.slice(0, -1)
-              : verts;
-            closedRings.push({ ring, layer });
+          const endsMeet = verts.length > 1
+            && verts[0].x === verts[verts.length - 1].x
+            && verts[0].y === verts[verts.length - 1].y;
+          // Three corners besides the repeated end are needed to enclose an area.
+          if (isClosed || (endsMeet && verts.length > 3)) {
+            closedRings.push({ ring: endsMeet ? verts.slice(0, -1) : verts, layer });
           } else {
             pushSegments(verts, layer, segments);
           }
