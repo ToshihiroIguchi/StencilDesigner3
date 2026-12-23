@@ -17,8 +17,7 @@ import {
   arcPointsMm,
   bulgeArcMm,
   expandVertsMm,
-  bsplinePointsMm,
-  fitSplinePointsMm,
+  splinePointsMm,
   ellipsePointsMm,
   type Pt,
 } from '../core/curve-approx';
@@ -120,12 +119,15 @@ export function resolveUnitScale(
   }
 }
 
+type RawGroup = { code: number; value: string };
+
 /**
- * dxf-parser ignores the extrusion direction (210/220/230) of some entities. Wraps the
- * handlers of those so the direction is read from the raw groups and stored as
- * extrusionDirectionX/Y/Z on the entity.
+ * dxf-parser drops or misreads some groups of an entity. Wraps its handler so that `fix`
+ * can correct the parsed entity from the raw groups.
  */
-function captureExtrusion(parser: object, entityName: string): void {
+function patchEntity(
+  parser: object, entityName: string, fix: (entity: DxfEntity, groups: RawGroup[]) => void,
+): void {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const handlers = (parser as any)._entityHandlers as Record<string, any>; // dxf-parser internals
   const orig = handlers[entityName];
@@ -139,16 +141,47 @@ function captureExtrusion(parser: object, entityName: string): void {
       const data: unknown = scanner._data;
       // If dxf-parser's internals change, keep the entity as parsed rather than failing the import.
       if (typeof start !== 'number' || !Array.isArray(data) || !entity) return entity;
+      const groups: RawGroup[] = [];
       for (let i = start; i + 1 < data.length; i += 2) {
         const code = parseInt(data[i]);
-        if (code === 0) break;
-        const key = code === 210 ? 'extrusionDirectionX' : code === 220 ? 'extrusionDirectionY'
-          : code === 230 ? 'extrusionDirectionZ' : undefined;
-        if (key && entity[key] === undefined) entity[key] = parseFloat(data[i + 1]);
+        // 0 starts the next entity, 101 an embedded object with groups of its own.
+        if (code === 0 || code === 101) break;
+        groups.push({ code, value: data[i + 1] });
       }
+      fix(entity, groups);
       return entity;
     },
   };
+}
+
+/** Stores the extrusion direction (210/220/230) as extrusionDirectionX/Y/Z. */
+function readExtrusion(entity: DxfEntity, groups: RawGroup[]): void {
+  for (const { code, value } of groups) {
+    const key = code === 210 ? 'extrusionDirectionX' : code === 220 ? 'extrusionDirectionY'
+      : code === 230 ? 'extrusionDirectionZ' : undefined;
+    if (key && entity[key] === undefined) entity[key] = parseFloat(value);
+  }
+}
+
+/**
+ * Reads the vertices of an LWPOLYLINE. dxf-parser starts over at every group it does not
+ * know, such as the vertex identifier (91), and keeps only the vertices after the last one.
+ */
+function readLwpolylineVertices(entity: DxfEntity, groups: RawGroup[]): void {
+  const vertices: Array<{ x: number; y: number; bulge?: number }> = [];
+  for (const { code, value } of groups) {
+    const last = vertices[vertices.length - 1];
+    if (code === 10) vertices.push({ x: parseFloat(value), y: 0 });
+    else if (code === 20 && last) last.y = parseFloat(value);
+    else if (code === 42 && last) last.bulge = parseFloat(value);
+  }
+  entity.vertices = vertices;
+}
+
+/** Stores the control point weights (41) of a SPLINE, which dxf-parser drops. */
+function readSplineWeights(entity: DxfEntity, groups: RawGroup[]): void {
+  const weights = groups.filter(({ code }) => code === 41).map(({ value }) => parseFloat(value));
+  if (weights.length > 0) entity.weights = weights;
 }
 
 /** True when the extrusion Z is negative, i.e. the OCS x axis is mirrored. */
@@ -200,6 +233,12 @@ function toScreenVertices(m: Mat, pts: Pt[], scale: number): Vertex[] {
     const p = apply(m, pt.x, pt.y);
     return vertex(Math.round(p.x * scale), Math.round(-p.y * scale));
   });
+}
+
+/** DEFAULT_GAP_TOLERANCE_UM in the units of an entity drawn through `m` and `scale`. */
+export function samePointTolerance(m: Mat, scale: number): number {
+  const stretch = Math.max(Math.hypot(m.a, m.b), Math.hypot(m.c, m.d)) * scale;
+  return stretch > 0 ? DEFAULT_GAP_TOLERANCE_UM / stretch : 0;
 }
 
 /**
@@ -1007,8 +1046,11 @@ export async function importDxf(dxfText: string, options: BuildImportOptions = {
   const DxfParser = await import('dxf-parser');
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const parser = new (DxfParser as any).default();
-  captureExtrusion(parser, 'CIRCLE');
-  captureExtrusion(parser, 'TEXT');
+  patchEntity(parser, 'CIRCLE', readExtrusion);
+  patchEntity(parser, 'TEXT', readExtrusion);
+  patchEntity(parser, 'ELLIPSE', readExtrusion);
+  patchEntity(parser, 'LWPOLYLINE', readLwpolylineVertices);
+  patchEntity(parser, 'SPLINE', readSplineWeights);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   let dxf: any;
   try {
@@ -1103,11 +1145,14 @@ export async function importDxf(dxfText: string, options: BuildImportOptions = {
       case 'ELLIPSE': {
         const isFull = Math.abs((ent.endAngle - ent.startAngle) - 2 * Math.PI) < 1e-6
           || (Math.abs(ent.startAngle) < 1e-9 && (Math.abs(ent.endAngle) < 1e-9 || Math.abs(ent.endAngle - 2 * Math.PI) < 1e-6));
+        // Centre and axis are WCS; seen from below (z<0) parameter t maps to -t.
+        const flip = ocsMirrored(ent.extrusionDirectionZ) && !isFull;
         const pts = ellipsePointsMm(
           ent.center.x, ent.center.y,
           ent.majorAxisEndPoint.x, ent.majorAxisEndPoint.y,
           ent.axisRatio,
-          ent.startAngle, isFull ? ent.startAngle + 2 * Math.PI : ent.endAngle,
+          flip ? -ent.endAngle : ent.startAngle,
+          flip ? -ent.startAngle : (isFull ? ent.startAngle + 2 * Math.PI : ent.endAngle),
         );
         if (isFull) {
           closedRings.push({ ring: toScreenVertices(matrix, pts.slice(0, -1), scale), layer: lyrName });
@@ -1122,17 +1167,10 @@ export async function importDxf(dxfText: string, options: BuildImportOptions = {
 
       case 'SPLINE': {
         const isClosed = !!ent.closed;
-        let mmPts: Pt[] | null = null;
-        if ((ent.controlPoints?.length ?? 0) >= 2 && ent.knotValues?.length === (ent.controlPoints.length + ent.degreeOfSplineCurve + 1)) {
-          mmPts = bsplinePointsMm(ent.degreeOfSplineCurve, ent.controlPoints, ent.knotValues, undefined, isClosed);
-        }
-        if (mmPts === null && (ent.fitPoints?.length ?? 0) >= 2) {
-          mmPts = fitSplinePointsMm(ent.fitPoints, isClosed);
-        }
-        if (mmPts === null) {
-          const src = (ent.fitPoints?.length ?? 0) >= 2 ? ent.fitPoints : (ent.controlPoints ?? []);
-          if (src.length >= 2) mmPts = src.map((p: any) => ({ x: p.x, y: p.y }));
-        }
+        const mmPts = splinePointsMm({
+          degree: ent.degreeOfSplineCurve, controlPoints: ent.controlPoints, knots: ent.knotValues,
+          weights: ent.weights, fitPoints: ent.fitPoints,
+        }, isClosed, samePointTolerance(matrix, scale));
         if (mmPts && mmPts.length >= 2) {
           const verts = toScreenVertices(matrix, mmPts, scale);
           if (isClosed) {

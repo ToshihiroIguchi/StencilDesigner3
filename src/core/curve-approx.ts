@@ -108,7 +108,24 @@ function chordTol(ax: number, ay: number, bx: number, by: number): number {
 }
 
 /**
+ * True when a and b are within `tolerance`, or coincide compared with the extent of the
+ * curve they belong to.
+ */
+function samePoint(a: Pt, b: Pt, curve: Pt[], tolerance: number): boolean {
+  let extent = 0;
+  for (const p of curve) extent = Math.max(extent, Math.abs(p.x - curve[0].x), Math.abs(p.y - curve[0].y));
+  return Math.hypot(a.x - b.x, a.y - b.y) <= Math.max(tolerance, extent * 1e-6);
+}
+
+/** Removes the last point of a closed outline when it repeats the first one. */
+function dropRepeatedStart(pts: Pt[], tolerance: number): Pt[] {
+  return pts.length > 3 && samePoint(pts[0], pts[pts.length - 1], pts, tolerance) ? pts.slice(0, -1) : pts;
+}
+
+/**
  * Evaluates a B-spline (or NURBS) curve in mm space using de Boor's algorithm.
+ * Weights are used only when there is a positive one for every control point.
+ * Ends of a closed curve that are within `closeTolerance` count as one point.
  */
 export function bsplinePointsMm(
   degree: number,
@@ -116,11 +133,13 @@ export function bsplinePointsMm(
   knots: number[],
   weights: number[] | undefined,
   closed: boolean,
+  closeTolerance = 0,
 ): Pt[] | null {
   const n = ctrlPts.length;
   if (n < 2 || degree < 1 || knots.length !== n + degree + 1) return null;
 
-  const isRational = weights !== undefined && weights.length === n;
+  const isRational = weights !== undefined && weights.length === n
+    && weights.every((w) => Number.isFinite(w) && w > 0);
   const tMin = knots[degree];
   const tMax = knots[n];
   if (tMax - tMin < 1e-12) return null;
@@ -210,7 +229,10 @@ export function bsplinePointsMm(
   }
 
   if (closed && pts.length > 1) {
-    pts[pts.length - 1] = pts[0];
+    // A curve that does not return to its start is closed with a straight edge; its last
+    // point is a real corner and must stay.
+    if (samePoint(pts[0], pts[pts.length - 1], ctrlPts, closeTolerance)) pts[pts.length - 1] = pts[0];
+    else pts.push(pts[0]);
   }
 
   return pts;
@@ -218,11 +240,15 @@ export function bsplinePointsMm(
 
 /**
  * Centripetal Catmull-Rom interpolation through fit points.
+ * A closed curve may repeat its start, exactly or within `closeTolerance`.
  */
 export function fitSplinePointsMm(
-  fitPts: Array<{ x: number; y: number }>,
+  fitPoints: Array<{ x: number; y: number }>,
   closed: boolean,
+  closeTolerance = 0,
 ): Pt[] {
+  // The closing span is added below, so a repeated start would be a span of no length.
+  const fitPts = closed ? dropRepeatedStart(fitPoints, closeTolerance) : fitPoints;
   const n = fitPts.length;
   if (n < 2) return fitPts.map((p) => ({ x: p.x, y: p.y }));
   if (n === 2) {
@@ -344,6 +370,36 @@ export function fitSplinePointsMm(
     : { x: fitPts[n - 1].x, y: fitPts[n - 1].y });
 
   return pts;
+}
+
+/** Spline definition as stored in DXF and DWG files. */
+export interface SplineSource {
+  degree: number;
+  controlPoints?: Pt[];
+  knots?: number[];
+  weights?: number[];
+  fitPoints?: Pt[];
+}
+
+/**
+ * Approximates a spline from its control points, or from its fit points when the control
+ * points are missing or unusable. Returns null when there are fewer than two points.
+ * `closeTolerance` is the distance, in source units, at which the ends of a closed spline
+ * count as one point.
+ */
+export function splinePointsMm(source: SplineSource, closed: boolean, closeTolerance = 0): Pt[] | null {
+  const { degree, knots, weights } = source;
+  const controlPoints = source.controlPoints ?? [];
+  const fitPoints = source.fitPoints ?? [];
+  if (controlPoints.length >= 2 && knots?.length === controlPoints.length + degree + 1) {
+    const pts = bsplinePointsMm(degree, controlPoints, knots, weights, closed, closeTolerance);
+    if (pts) return pts;
+  }
+  // Degree 1 means straight edges; a smooth curve through the corners would bulge.
+  if (fitPoints.length >= 2 && degree !== 1) return fitSplinePointsMm(fitPoints, closed, closeTolerance);
+  const corners = fitPoints.length >= 2 ? fitPoints : controlPoints;
+  if (corners.length < 2) return null;
+  return (closed ? dropRepeatedStart(corners, closeTolerance) : corners).map((p) => ({ x: p.x, y: p.y }));
 }
 
 /**
