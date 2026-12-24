@@ -15,6 +15,7 @@ import {
   buildImportResult,
   resolveUnitScale,
   samePointTolerance,
+  drawnUmPerUnit,
   type ImportResult,
   type BuildImportOptions,
   createTextAnnotation,
@@ -130,12 +131,15 @@ function pushSegments(
 /** Edge type codes of a hatch boundary. */
 const HATCH_EDGE = { line: 1, arc: 2, ellipse: 3, spline: 4 } as const;
 
-/** Boundary paths of a hatch as point lists in its object coordinates (mm). */
-export function hatchOutlines(hatch: DwgHatchEntity): Pt[][] {
+/**
+ * Boundary paths of a hatch as point lists in its object coordinates. `umPerUnit` is the
+ * drawn size of one of their units.
+ */
+export function hatchOutlines(hatch: DwgHatchEntity, umPerUnit = 1000): Pt[][] {
   const outlines: Pt[][] = [];
   for (const path of hatch.boundaryPaths ?? []) {
     if ('vertices' in path) {
-      const pts = expandVertsMm(path.vertices ?? [], !!path.isClosed);
+      const pts = expandVertsMm(path.vertices ?? [], !!path.isClosed, umPerUnit);
       if (pts.length >= 2) outlines.push(path.isClosed ? [...pts, pts[0]] : pts);
       continue;
     }
@@ -147,19 +151,19 @@ export function hatchOutlines(hatch: DwgHatchEntity): Pt[][] {
       } else if (edge.type === HATCH_EDGE.arc) {
         const e = edge as DwgArcEdge;
         const [from, to] = e.isCCW ? [e.startAngle, e.endAngle] : [-e.endAngle, -e.startAngle];
-        outlines.push(arcPointsMm(e.center.x, e.center.y, e.radius, from * RAD2DEG, to * RAD2DEG, true));
+        outlines.push(arcPointsMm(e.center.x, e.center.y, e.radius, from * RAD2DEG, to * RAD2DEG, true, umPerUnit));
       } else if (edge.type === HATCH_EDGE.ellipse) {
         const e = edge as DwgEllipseEdge;
         const [from, to] = e.isCCW ? [e.startAngle, e.endAngle] : [-e.endAngle, -e.startAngle];
         outlines.push(ellipsePointsMm(
           e.center.x, e.center.y, e.end.x, e.end.y, e.lengthOfMinorAxis,
-          from, to > from ? to : to + 2 * Math.PI,
+          from, to > from ? to : to + 2 * Math.PI, umPerUnit,
         ));
       } else if (edge.type === HATCH_EDGE.spline) {
         const e = edge as DwgSplineEdge;
         const weights = e.controlPoints?.map((p) => p.weight ?? 1);
         const pts = e.knots?.length === (e.controlPoints?.length ?? 0) + e.degree + 1
-          ? bsplinePointsMm(e.degree, e.controlPoints, e.knots, weights, false)
+          ? bsplinePointsMm(e.degree, e.controlPoints, e.knots, weights, false, 0, umPerUnit)
           : null;
         const fallback = e.controlPoints ?? [];
         if (pts) outlines.push(pts);
@@ -228,6 +232,7 @@ export function convertDwgDatabase(db: DwgDatabase, options: BuildImportOptions 
     ignoredCounts = hidden ? hiddenIgnored : visibleIgnored;
     if (hidden) hiddenCount++;
     const markHidden = hiddenMarker({ segments, closedRings, referencePaths, annotations });
+    const umPerUnit = drawnUmPerUnit(matrix, scale);
     const segmentStart = segments.length;
     const ringStart = closedRings.length;
     try {
@@ -242,7 +247,7 @@ export function convertDwgDatabase(db: DwgDatabase, options: BuildImportOptions 
         case 'LWPOLYLINE': {
           const e = entity as DwgLWPolylineEntity;
           const isClosed = !!(e.flag & DWG_LWPOLYLINE_CLOSED);
-          const mm = expandVertsMm(mirrorPolyVerts(e.vertices ?? [], isOcsMirrored(e.extrusionDirection)), isClosed);
+          const mm = expandVertsMm(mirrorPolyVerts(e.vertices ?? [], isOcsMirrored(e.extrusionDirection)), isClosed, umPerUnit);
           const verts = toVertices(matrix, mm, scale);
           if (isClosed) closedRings.push({ ring: verts, layer });
           else pushSegments(verts, layer, segments);
@@ -251,7 +256,7 @@ export function convertDwgDatabase(db: DwgDatabase, options: BuildImportOptions 
         case 'POLYLINE2D': {
           const e = entity as DwgPolyline2dEntity;
           const isClosed = !!(e.flag & 1);
-          const mm = expandVertsMm(mirrorPolyVerts(outlineVertices(e.vertices), isOcsMirrored(e.extrusionDirection)), isClosed);
+          const mm = expandVertsMm(mirrorPolyVerts(outlineVertices(e.vertices), isOcsMirrored(e.extrusionDirection)), isClosed, umPerUnit);
           const verts = toVertices(matrix, mm, scale);
           if (isClosed) closedRings.push({ ring: verts, layer });
           else pushSegments(verts, layer, segments);
@@ -271,15 +276,15 @@ export function convertDwgDatabase(db: DwgDatabase, options: BuildImportOptions 
           const mirrored = isOcsMirrored(e.extrusionDirection);
           // Mirror x -> -x: angle t maps to pi - t, so the CCW sweep s..e becomes pi-e .. pi-s.
           const mm = mirrored
-            ? arcPointsMm(-e.center.x, e.center.y, e.radius, (Math.PI - e.endAngle) * RAD2DEG, (Math.PI - e.startAngle) * RAD2DEG, true)
-            : arcPointsMm(e.center.x, e.center.y, e.radius, e.startAngle * RAD2DEG, e.endAngle * RAD2DEG, true);
+            ? arcPointsMm(-e.center.x, e.center.y, e.radius, (Math.PI - e.endAngle) * RAD2DEG, (Math.PI - e.startAngle) * RAD2DEG, true, umPerUnit)
+            : arcPointsMm(e.center.x, e.center.y, e.radius, e.startAngle * RAD2DEG, e.endAngle * RAD2DEG, true, umPerUnit);
           pushSegments(toVertices(matrix, mm, scale), layer, segments);
           break;
         }
         case 'CIRCLE': {
           const e = entity as DwgCircleEntity;
           const cx = isOcsMirrored(e.extrusionDirection) ? -e.center.x : e.center.x;
-          const mm = arcPointsMm(cx, e.center.y, e.radius, 0, 360, true);
+          const mm = arcPointsMm(cx, e.center.y, e.radius, 0, 360, true, umPerUnit);
           const verts = toVertices(matrix, mm.slice(0, -1), scale);
           closedRings.push({ ring: verts, layer });
           break;
@@ -297,6 +302,7 @@ export function convertDwgDatabase(db: DwgDatabase, options: BuildImportOptions 
             e.axisRatio,
             flip ? -e.endAngle : e.startAngle,
             flip ? -e.startAngle : (isFull ? e.startAngle + 2 * Math.PI : e.endAngle),
+            umPerUnit,
           );
           if (isFull) {
             const ring = toVertices(matrix, mm.slice(0, -1), scale);
@@ -309,7 +315,7 @@ export function convertDwgDatabase(db: DwgDatabase, options: BuildImportOptions 
         case 'SPLINE': {
           const e = entity as DwgSplineEntity;
           const isClosed = !!(e.flag & DWG_SPLINE_CLOSED);
-          const mm = splinePointsMm(e, isClosed, samePointTolerance(matrix, scale));
+          const mm = splinePointsMm(e, isClosed, samePointTolerance(matrix, scale), umPerUnit);
           if (mm === null) break;
           const verts = toVertices(matrix, mm, scale);
           const endsMeet = verts.length > 1
@@ -356,7 +362,7 @@ export function convertDwgDatabase(db: DwgDatabase, options: BuildImportOptions 
         case 'HATCH': {
           const e = entity as DwgHatchEntity;
           const mirrored = isOcsMirrored(e.extrusionDirection);
-          const outlines = hatchOutlines(e);
+          const outlines = hatchOutlines(e, umPerUnit);
           if (outlines.length === 0) ignore(entity.type);
           for (const pts of outlines) {
             addOutline(matrix, mirrored ? pts.map((p) => ({ x: -p.x, y: p.y })) : pts, layer);

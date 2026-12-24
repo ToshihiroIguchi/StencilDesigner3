@@ -1,11 +1,16 @@
-// Common curve approximation utilities in mm space (Y-up).
+// Common curve approximation utilities in drawing units, usually mm (Y-up).
 // Shared between DXF and DWG importers.
-// Output points are floating-point mm coordinates; affine matrices and µm integer rounding
+// `umPerUnit` is the drawn size in µm of one unit, block scaling included. It sets how finely
+// a curve is divided, so that the error on the finished shape does not depend on the unit.
+// Output points are floating-point coordinates in the same units; affine matrices and µm integer rounding
 // (with Y-flip) are applied downstream by the callers.
 
 import { getCircleSegments } from './geometry';
 
 export type Pt = { x: number; y: number };
+
+/** Drawn size of one unit in a millimetre drawing without block scaling. */
+const UM_PER_MM = 1000;
 
 export const RAD2DEG = 180 / Math.PI;
 export const DEG2RAD = Math.PI / 180;
@@ -22,7 +27,8 @@ export function mmToUm(v: number): number {
 export function arcPointsMm(
   cx: number, cy: number, r: number,
   startDeg: number, endDeg: number,
-  ccw = true
+  ccw = true,
+  umPerUnit = UM_PER_MM,
 ): Pt[] {
   const pts: Pt[] = [];
   let start = startDeg;
@@ -33,7 +39,7 @@ export function arcPointsMm(
     while (end > start) end -= 360;
   }
   const span = end - start;
-  const fullCircleSegments = getCircleSegments(mmToUm(r));
+  const fullCircleSegments = getCircleSegments(Math.round(r * umPerUnit));
   const steps = Math.max(2, Math.ceil((Math.abs(span) / 360) * fullCircleSegments));
   for (let i = 0; i <= steps; i++) {
     const angle = ((start + (span * i) / steps) * Math.PI) / 180;
@@ -43,7 +49,9 @@ export function arcPointsMm(
 }
 
 /** Approximates a bulge segment p1→p2 as an mm-space point list (both ends inclusive). */
-export function bulgeArcMm(p1x: number, p1y: number, p2x: number, p2y: number, bulge: number): Pt[] {
+export function bulgeArcMm(
+  p1x: number, p1y: number, p2x: number, p2y: number, bulge: number, umPerUnit = UM_PER_MM,
+): Pt[] {
   const dx = p2x - p1x;
   const dy = p2y - p1y;
   const chord = Math.sqrt(dx * dx + dy * dy);
@@ -58,13 +66,14 @@ export function bulgeArcMm(p1x: number, p1y: number, p2x: number, p2y: number, b
   const cy = (p1y + p2y) / 2 + py * perpOffset;
   const startAngle = Math.atan2(p1y - cy, p1x - cx) * RAD2DEG;
   const endAngle = Math.atan2(p2y - cy, p2x - cx) * RAD2DEG;
-  return arcPointsMm(cx, cy, r, startAngle, endAngle, bulge > 0);
+  return arcPointsMm(cx, cy, r, startAngle, endAngle, bulge > 0, umPerUnit);
 }
 
 /** Expands a polyline vertex list (with bulge support) into an mm-space point list. */
 export function expandVertsMm(
   verts: Array<{ x: number; y: number; bulge?: number }>,
-  isClosed: boolean
+  isClosed: boolean,
+  umPerUnit = UM_PER_MM,
 ): Pt[] {
   const pts: Pt[] = [];
   const n = verts.length;
@@ -77,14 +86,14 @@ export function expandVertsMm(
       pts.push({ x: v.x, y: v.y });
     } else {
       const nextV = verts[(i + 1) % n];
-      const arc = bulgeArcMm(v.x, v.y, nextV.x, nextV.y, bulge);
+      const arc = bulgeArcMm(v.x, v.y, nextV.x, nextV.y, bulge, umPerUnit);
       pts.push(...arc.slice(0, -1));
     }
   }
   return pts;
 }
 
-const CHORD_TOL_ABS_MM = 0.0005; // 0.5 µm
+const CHORD_TOL_ABS_UM = 0.5;
 const CHORD_TOL_REL = 0.005;
 const ADAPTIVE_MAX_DEPTH = 16;
 
@@ -100,11 +109,11 @@ function chordHeight(
   return Math.abs(dx * (ay - my) - dy * (ax - mx)) / Math.sqrt(len2);
 }
 
-function chordTol(ax: number, ay: number, bx: number, by: number): number {
+function chordTol(ax: number, ay: number, bx: number, by: number, umPerUnit: number): number {
   const dx = bx - ax;
   const dy = by - ay;
   const chordLen = Math.sqrt(dx * dx + dy * dy);
-  return Math.max(CHORD_TOL_ABS_MM, chordLen * CHORD_TOL_REL);
+  return Math.max(CHORD_TOL_ABS_UM / umPerUnit, chordLen * CHORD_TOL_REL);
 }
 
 /**
@@ -134,6 +143,7 @@ export function bsplinePointsMm(
   weights: number[] | undefined,
   closed: boolean,
   closeTolerance = 0,
+  umPerUnit = UM_PER_MM,
 ): Pt[] | null {
   const n = ctrlPts.length;
   if (n < 2 || degree < 1 || knots.length !== n + degree + 1) return null;
@@ -192,7 +202,7 @@ export function bsplinePointsMm(
     // Test extra samples too: S-shaped spans can have a midpoint on the chord.
     const pQ1 = deBoor(t0 + (t1 - t0) * 0.25);
     const pQ3 = deBoor(t0 + (t1 - t0) * 0.75);
-    const tol = chordTol(p0.x, p0.y, p1.x, p1.y);
+    const tol = chordTol(p0.x, p0.y, p1.x, p1.y, umPerUnit);
     if (
       chordHeight(p0.x, p0.y, pMid.x, pMid.y, p1.x, p1.y) > tol ||
       chordHeight(p0.x, p0.y, pQ1.x, pQ1.y, p1.x, p1.y) > tol ||
@@ -246,6 +256,7 @@ export function fitSplinePointsMm(
   fitPoints: Array<{ x: number; y: number }>,
   closed: boolean,
   closeTolerance = 0,
+  umPerUnit = UM_PER_MM,
 ): Pt[] {
   // The closing span is added below, so a repeated start would be a span of no length.
   const fitPts = closed ? dropRepeatedStart(fitPoints, closeTolerance) : fitPoints;
@@ -324,7 +335,7 @@ export function fitSplinePointsMm(
     const ptMid = catmullRomAt(pp0.x, pp0.y, pp1.x, pp1.y, pp2.x, pp2.y, pp3.x, pp3.y, tMid);
     const q1 = catmullRomAt(pp0.x, pp0.y, pp1.x, pp1.y, pp2.x, pp2.y, pp3.x, pp3.y, t0 + (t1 - t0) * 0.25);
     const q3 = catmullRomAt(pp0.x, pp0.y, pp1.x, pp1.y, pp2.x, pp2.y, pp3.x, pp3.y, t0 + (t1 - t0) * 0.75);
-    const tolS = chordTol(pt0.x, pt0.y, pt1.x, pt1.y);
+    const tolS = chordTol(pt0.x, pt0.y, pt1.x, pt1.y, umPerUnit);
     if (
       chordHeight(pt0.x, pt0.y, ptMid.x, ptMid.y, pt1.x, pt1.y) > tolS ||
       chordHeight(pt0.x, pt0.y, q1.x, q1.y, pt1.x, pt1.y) > tolS ||
@@ -353,7 +364,7 @@ export function fitSplinePointsMm(
     const ptMid = catmullRomAt(pp0.x, pp0.y, pp1.x, pp1.y, pp2.x, pp2.y, pp3.x, pp3.y, tMid);
     const sq1 = catmullRomAt(pp0.x, pp0.y, pp1.x, pp1.y, pp2.x, pp2.y, pp3.x, pp3.y, 0.25);
     const sq3 = catmullRomAt(pp0.x, pp0.y, pp1.x, pp1.y, pp2.x, pp2.y, pp3.x, pp3.y, 0.75);
-    const tolTop = chordTol(spanStart.x, spanStart.y, spanEnd.x, spanEnd.y);
+    const tolTop = chordTol(spanStart.x, spanStart.y, spanEnd.x, spanEnd.y, umPerUnit);
     if (
       chordHeight(spanStart.x, spanStart.y, ptMid.x, ptMid.y, spanEnd.x, spanEnd.y) > tolTop ||
       chordHeight(spanStart.x, spanStart.y, sq1.x, sq1.y, spanEnd.x, spanEnd.y) > tolTop ||
@@ -387,16 +398,18 @@ export interface SplineSource {
  * `closeTolerance` is the distance, in source units, at which the ends of a closed spline
  * count as one point.
  */
-export function splinePointsMm(source: SplineSource, closed: boolean, closeTolerance = 0): Pt[] | null {
+export function splinePointsMm(
+  source: SplineSource, closed: boolean, closeTolerance = 0, umPerUnit = UM_PER_MM,
+): Pt[] | null {
   const { degree, knots, weights } = source;
   const controlPoints = source.controlPoints ?? [];
   const fitPoints = source.fitPoints ?? [];
   if (controlPoints.length >= 2 && knots?.length === controlPoints.length + degree + 1) {
-    const pts = bsplinePointsMm(degree, controlPoints, knots, weights, closed, closeTolerance);
+    const pts = bsplinePointsMm(degree, controlPoints, knots, weights, closed, closeTolerance, umPerUnit);
     if (pts) return pts;
   }
   // Degree 1 means straight edges; a smooth curve through the corners would bulge.
-  if (fitPoints.length >= 2 && degree !== 1) return fitSplinePointsMm(fitPoints, closed, closeTolerance);
+  if (fitPoints.length >= 2 && degree !== 1) return fitSplinePointsMm(fitPoints, closed, closeTolerance, umPerUnit);
   const corners = fitPoints.length >= 2 ? fitPoints : controlPoints;
   if (corners.length < 2) return null;
   return (closed ? dropRepeatedStart(corners, closeTolerance) : corners).map((p) => ({ x: p.x, y: p.y }));
@@ -411,6 +424,7 @@ export function ellipsePointsMm(
   majorX: number, majorY: number,
   axisRatio: number,
   startRad: number, endRad: number,
+  umPerUnit = UM_PER_MM,
 ): Pt[] {
   const majorLen = Math.sqrt(majorX * majorX + majorY * majorY);
   const minorLen = majorLen * axisRatio;
@@ -434,7 +448,7 @@ export function ellipsePointsMm(
     while (end <= start) end += 2 * Math.PI;
   }
   const span = end - start;
-  const fullSegments = getCircleSegments(mmToUm(majorLen));
+  const fullSegments = getCircleSegments(Math.round(majorLen * umPerUnit));
   const steps = Math.max(2, Math.ceil((span / (2 * Math.PI)) * fullSegments));
 
   const pts: Pt[] = [];

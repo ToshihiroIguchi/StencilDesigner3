@@ -47,6 +47,7 @@ src/
   normalize/        — Polygon cleanup (dedup, collinear removal, orientation)
   core/
     geometry.ts     — Shape factories, distance, DRC geometry helpers
+    round-outline.ts — Curved parts of an outline, for DRC width measurement
     selection.ts    — Hit testing and snap point finding
     reference.ts    — Reference line (underlay) helpers
     transform.ts    — move/resize/copy/delete/array

@@ -657,6 +657,7 @@ src/
 ├── normalize/            — Polygon cleanup (dedup, collinear removal, winding order)
 ├── core/
 │   ├── geometry.ts       — Shape factories, snap, distance, DRC geometry helpers
+│   ├── round-outline.ts  — Curved parts of an outline, for DRC width measurement
 │   ├── selection.ts      — Hit testing and snap point resolution
 │   ├── transform.ts      — Move / resize / copy / delete / array operations
 │   ├── boolean.ts        — Union / difference via Clipper-lib
