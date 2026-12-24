@@ -1907,6 +1907,8 @@ export class App {
     setAutosavePaused(false);
     // A stored document carries the tool it was saved with; the tool in use stays active.
     const toolInUse = this.history.state.activeTool;
+    // Snap always starts on: a stored "off" would keep the snap markers hidden after a reload.
+    state.snapEnabled = true;
     this.history.loadState(state);
     this.setTool(toolInUse);
     const s = this.history.state;
@@ -2063,6 +2065,7 @@ export class App {
     state.snapEnabled = !state.snapEnabled;
     const btn = document.getElementById('btn-snap');
     if (btn) btn.classList.toggle('active', state.snapEnabled);
+    this.showNotify(state.snapEnabled ? 'Snap is on.' : 'Snap is off. Press S or F9 to turn it on.');
     this.requestRender();
   }
 
