@@ -111,6 +111,11 @@ export function splitExactParts(
   });
   if (needsExact.size === 0) return { exactParts: [], rest: segments, isCorner };
 
+  // A part without open ends has no gap of its own, so an unrelated line ending near it
+  // must not send it to the wider distance.
+  const hasOpenEnd = new Set<number>();
+  nodes.forEach((_, n) => { if (isOpen[n]) hasOpenEnd.add(partOf(n)); });
+
   const reach = new PointGrid(nodes, Math.max(touch, gap));
   nodes.forEach((_, n) => reach.add(n));
   nodes.forEach((p, n) => {
@@ -118,7 +123,7 @@ export function splitExactParts(
     reach.some(p, (m) => {
       if (m !== n && m !== neighbour[n]) {
         needsExact.delete(partOf(n));
-        needsExact.delete(partOf(m));
+        if (hasOpenEnd.has(partOf(m))) needsExact.delete(partOf(m));
       }
       return false;
     });

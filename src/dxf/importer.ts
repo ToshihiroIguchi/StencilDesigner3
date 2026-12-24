@@ -573,7 +573,9 @@ function removeDuplicateRings(rings: Ring[]): Ring[] {
 /**
  * Removes open chains that only run along the edges of a shape on the same layer, as the
  * second copy of a doubled line does. They would only be drawn on top of the outline.
- * Ends closer than the default gap tolerance count as the same point.
+ * Ends closer than the default gap tolerance count as the same point. A chain whose longest
+ * line is no longer than that tolerance must be closer, within half that line, so that a
+ * separate tiny line nearby is kept.
  */
 function dropRetracedChains(
   openByLayer: Map<string, Vertex[][]>,
@@ -597,12 +599,12 @@ function dropRetracedChains(
       }
     });
   }
-  const retraces = (cells: Map<string, Edge[]>, p: Point, q: Point): boolean => {
+  const retraces = (cells: Map<string, Edge[]>, p: Point, q: Point, near: number): boolean => {
     for (let dx = -1; dx <= 1; dx++) {
       for (let dy = -1; dy <= 1; dy++) {
         const key = `${Math.floor(p.x / touch) + dx},${Math.floor(p.y / touch) + dy}`;
         for (const [a, b] of cells.get(key) ?? []) {
-          if ((dist(a, p) <= touch && dist(b, q) <= touch) || (dist(a, q) <= touch && dist(b, p) <= touch)) return true;
+          if ((dist(a, p) <= near && dist(b, q) <= near) || (dist(a, q) <= near && dist(b, p) <= near)) return true;
         }
       }
     }
@@ -611,7 +613,11 @@ function dropRetracedChains(
   for (const [layer, chains] of [...openByLayer]) {
     const cells = edgesOf.get(layer);
     if (!cells) continue;
-    const kept = chains.filter((chain) => !chain.every((v, i) => i === 0 || retraces(cells, chain[i - 1], v)));
+    const kept = chains.filter((chain) => {
+      const longest = chain.reduce((max, v, i) => (i === 0 ? 0 : Math.max(max, dist(chain[i - 1], v))), 0);
+      const near = longest > touch ? touch : Math.max(EXACT_TOUCH_UM, longest / 2);
+      return !chain.every((v, i) => i === 0 || retraces(cells, chain[i - 1], v, near));
+    });
     if (kept.length === chains.length) continue;
     if (kept.length > 0) openByLayer.set(layer, kept);
     else openByLayer.delete(layer);

@@ -26,6 +26,13 @@ export const ARC_TOLERANCE_UM = 2;
 const MIN_ARC_SEGMENTS = 4;
 /** Larger radii are treated as straight. */
 const MAX_RADIUS_UM = 1e7;
+/**
+ * Largest turn between two segments of an arc. On shapes of a few µm the radial tolerance
+ * alone would accept any outline, such as the square corners of a small L.
+ */
+const MAX_ARC_TURN = (60 * Math.PI) / 180;
+/** Edges up to this length (µm) can be steps left by rounding a small arc, whatever they turn by. */
+const ROUNDING_STEP_UM = 1.5;
 /** Allowed ratio of a segment's turn angle to the run's mean turn angle. */
 const STEP_RATIO_MIN = 0.4;
 const STEP_RATIO_MAX = 2.5;
@@ -43,11 +50,21 @@ function normAngle(a: number): number {
   return a;
 }
 
+/** Whether the outline turns sharply at vertex `i`, as at a drawn corner. */
+function isCorner(pts: ReadonlyArray<{ x: number; y: number }>, i: number): boolean {
+  const n = pts.length;
+  const p = pts[(i + n - 1) % n], q = pts[i % n], r = pts[(i + 1) % n];
+  const ux = q.x - p.x, uy = q.y - p.y, vx = r.x - q.x, vy = r.y - q.y;
+  if (Math.min(Math.hypot(ux, uy), Math.hypot(vx, vy)) <= ROUNDING_STEP_UM) return false;
+  return Math.abs(Math.atan2(ux * vy - uy * vx, ux * vx + uy * vy)) > MAX_ARC_TURN;
+}
+
 /** Tests whether the `len` segments starting at vertex `i` lie on one circle. */
 function fitRun(pts: ReadonlyArray<{ x: number; y: number }>, i: number, len: number): RunFit | null {
   const n = pts.length;
   const at = (k: number) => pts[(i + k) % n];
   const closed = len === n;
+  for (let k = closed ? 0 : 1; k < len; k++) if (isCorner(pts, i + k)) return null;
   const ka = 0;
   const kb = closed ? Math.round(len / 3) : Math.floor(len / 2);
   const kc = closed ? Math.round((2 * len) / 3) : len;
