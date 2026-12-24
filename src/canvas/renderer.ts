@@ -4,7 +4,7 @@ import type { SnapResult, SelectionSnapResult } from '../core/snap';
 import { selectedIds } from '../core/transform';
 import { UnitConverter } from '../core/format';
 import { resolveDimension } from '../core/dimension-resolve';
-import { polygonBbox } from '../core/geometry';
+import { polygonBbox, subGridSize } from '../core/geometry';
 import { referenceBbox, type Bbox } from '../core/reference';
 import { ARROW_HALF_ANGLE, layoutDimension, type DimLabel, type DimLayout, type DimStyle } from '../core/dimension-layout';
 import { arrangeDimLabels } from '../core/dimension-labels';
@@ -391,16 +391,17 @@ export class CanvasRenderer {
     const worldRight = (this.width - vt.panX) / vt.zoom;
     const worldBottom = (this.height - vt.panY) / vt.zoom;
 
-    // Sub-grid lines (gridSize / 5), only when ≥ 8px apart
-    const subGs = gs / 5;
-    if (subGs * vt.zoom >= 8) {
+    // Sub-grid lines, only when ≥ 8px apart
+    const subGs = subGridSize(gs);
+    const perMajor = Math.round(gs / subGs);
+    if (perMajor > 1 && subGs * vt.zoom >= 8) {
       const subColor = this.isDark ? 'rgba(100,100,120,0.10)' : 'rgba(150,150,160,0.15)';
       ctx.strokeStyle = subColor;
       ctx.lineWidth = 0.5;
       ctx.beginPath();
       const subXi = Math.floor(worldLeft / subGs);
       for (let i = subXi; i * subGs <= worldRight; i++) {
-        if (i % 5 === 0) continue;
+        if (i % perMajor === 0) continue;
         const cx = i * subGs * vt.zoom + vt.panX;
         if (cx < RULER_SIZE) continue;
         ctx.moveTo(cx, RULER_SIZE);
@@ -408,7 +409,7 @@ export class CanvasRenderer {
       }
       const subYi = Math.floor(worldTop / subGs);
       for (let j = subYi; j * subGs <= worldBottom; j++) {
-        if (j % 5 === 0) continue;
+        if (j % perMajor === 0) continue;
         const cy = j * subGs * vt.zoom + vt.panY;
         if (cy < RULER_SIZE) continue;
         ctx.moveTo(RULER_SIZE, cy);

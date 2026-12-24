@@ -191,7 +191,7 @@ export function formatBarLabel(mm: number, unit: 'mm' | 'um'): string {
     return `${Math.round(mm * 1000)} µm`;
   }
   if (mm >= 1) return `${mm} mm`;
-  return `${mm.toFixed(2)} mm`;
+  return `${mm.toFixed(mm < 0.01 ? 3 : 2)} mm`;
 }
 
 export interface ApertureSummary { count: number; widthUm: number; heightUm: number; }
@@ -482,7 +482,7 @@ function drawTitleBlock(f: FrameInfo, state: AppState, docName: string, appName:
 
 export function pickScaleBarWorldMm(scale: number): number {
   const targetWorld = 30 / scale;
-  const nice = [0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000];
+  const nice = [0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000];
   let best = nice[0];
   for (const n of nice) if (n <= targetWorld) best = n;
   return best;

@@ -91,7 +91,7 @@ export function updateFooter(state: AppState, deps: PanelDeps): void {
     if (el('footer-w')) el('footer-w')!.textContent = f(w);
     if (el('footer-h')) el('footer-h')!.textContent = f(h);
     if (el('footer-area')) {
-      const areaStr = unit === 'mm' ? (a / 1000000).toFixed(4) : Math.round(a).toLocaleString();
+      const areaStr = unit === 'mm' ? UnitConverter.formatArea(a, unit) : Math.round(a).toLocaleString();
       el('footer-area')!.textContent = areaStr;
     }
   }
@@ -284,7 +284,7 @@ export function updateRightPanel(state: AppState, deps: RightPanelDeps): void {
   if (shapes.length === 1) {
     const bb = polygonBbox(shapes[0]);
     const a = polygonArea(shapes[0]);
-    const areaStr = unit === 'mm' ? (a / 1000000).toFixed(4) + ' mm²' : Math.round(a).toLocaleString() + ' µm²';
+    const areaStr = unit === 'mm' ? UnitConverter.formatArea(a, unit, true) : Math.round(a).toLocaleString() + ' µm²';
     setHtml(infoEl, `<div class="shape-info">
       <span>W: ${f(bb.maxX - bb.minX)}</span>
       <span>H: ${f(bb.maxY - bb.minY)}</span>
@@ -301,7 +301,7 @@ export function updateRightPanel(state: AppState, deps: RightPanelDeps): void {
       if (bb.maxX > combinedMaxX) combinedMaxX = bb.maxX;
       if (bb.maxY > combinedMaxY) combinedMaxY = bb.maxY;
     }
-    const totalAreaStr = unit === 'mm' ? (totalArea / 1000000).toFixed(4) + ' mm²' : Math.round(totalArea).toLocaleString() + ' µm²';
+    const totalAreaStr = unit === 'mm' ? UnitConverter.formatArea(totalArea, unit, true) : Math.round(totalArea).toLocaleString() + ' µm²';
     setHtml(infoEl, `<p><strong>${shapes.length} shapes</strong></p>
       <div class="shape-info">
         <span>W: ${f(combinedMaxX - combinedMinX)}</span>
@@ -366,7 +366,8 @@ export function updateUnitUI(state: AppState, deps: UnitUIDeps): void {
     const el = input as HTMLInputElement;
     if (el.id.includes('nx') || el.id.includes('ny')) return;
     if (el.id === 'drc-min-aperture' || el.id === 'drc-min-spacing') {
-      el.step = isMm ? '0.01' : '10';
+      el.step = isMm ? '0.001' : '1';
+      el.min = el.id === 'drc-min-spacing' ? '0' : isMm ? '0.001' : '1';
     } else if (el.id === 'drc-min-area') {
       el.step = isMm ? '0.001' : '100';
     } else if (el.id === 'drc-min-corner') {

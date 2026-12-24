@@ -104,6 +104,11 @@ export function midpoint(a: Point, b: Point): Point {
   return { x: Math.round((a.x + b.x) / 2), y: Math.round((a.y + b.y) / 2) };
 }
 
+/** Spacing of the fine grid between the grid lines: a whole number of µm that divides them evenly. */
+export function subGridSize(gridSize: number): number {
+  return gridSize >= 5 ? Math.round(gridSize / 5) : 1;
+}
+
 /** Snap a world point to the nearest grid point. */
 export function snapToGrid(p: Point, gridSize: number): Point {
   return {
@@ -356,10 +361,12 @@ function segmentBoxGapSq(a1: Point, a2: Point, b1: Point, b2: Point): number {
 
 /**
  * Closest pair of points between two segments (float arithmetic for internal use).
- * When the minimum is reached along a stretch, as between parallel segments, the
- * middle of that stretch is returned rather than one of its ends.
+ * When the minimum is reached along a stretch, as between parallel segments, `middle` is
+ * the middle of that stretch rather than one of its ends. `closest` is always a closest pair.
  */
-function closestPointsF(a1: Point, a2: Point, b1: Point, b2: Point): [number, number, number, number] {
+function closestPointsF(
+  a1: Point, a2: Point, b1: Point, b2: Point,
+): { middle: [number, number, number, number]; closest: [number, number, number, number] } {
   const candidates: Array<[number, number, number, number]> = [
     [a1.x, a1.y, ...nearestOnSegmentF(a1.x, a1.y, b1.x, b1.y, b2.x, b2.y)],
     [a2.x, a2.y, ...nearestOnSegmentF(a2.x, a2.y, b1.x, b1.y, b2.x, b2.y)],
@@ -375,7 +382,10 @@ function closestPointsF(a1: Point, a2: Point, b1: Point, b2: Point): [number, nu
     for (let m = 0; m < 4; m++) sum[m] += c[m];
     count++;
   });
-  return [sum[0] / count, sum[1] / count, sum[2] / count, sum[3] / count];
+  return {
+    middle: [sum[0] / count, sum[1] / count, sum[2] / count, sum[3] / count],
+    closest: candidates[dists.indexOf(min)],
+  };
 }
 
 /**
@@ -439,16 +449,22 @@ export function polygonNarrowestWidths(
     if (gapSq >= apSq && gapSq >= emSq) return;
     const dsq = segmentMinDistanceSq(a1, a2, b1, b2);
     if ((dsq >= apSq && dsq >= emSq) || connectingDirNearlyParallel(a1, a2, b1, b2)) return;
-    const [px, py, qx, qy] = closestPointsF(a1, a2, b1, b2);
+    const { middle: [px, py, qx, qy], closest } = closestPointsF(a1, a2, b1, b2);
     if (r >= 0) {
       const cum = cumulative[r];
-      const along = Math.abs(cum[j] + Math.hypot(qx - b1.x, qy - b1.y) - cum[i] - Math.hypot(px - a1.x, py - a1.y));
-      const back = cum[cum.length - 1] - along;
+      const pathBetween = ([ax, ay, bx, by]: [number, number, number, number]): [number, number] => {
+        const path = Math.abs(cum[j] + Math.hypot(bx - b1.x, by - b1.y) - cum[i] - Math.hypot(ax - a1.x, ay - a1.y));
+        return [path, cum[cum.length - 1] - path];
+      };
+      const [along, back] = pathBetween([px, py, qx, qy]);
       // Across a round end the outline is only closing up, as at any point of a circle.
       if (curves[r].isRoundEnd(i, j, along <= back, Math.sqrt(dsq))) return;
-      if (Math.min(along, back) < PASSAGE_DETOUR_FACTOR * Math.sqrt(dsq)) {
+      // Measured from the closest points themselves: on a narrow shape the middle lies far
+      // enough along the outline to hide that one edge links the two.
+      const [exactAlong, exactBack] = pathBetween(closest);
+      if (Math.min(exactAlong, exactBack) < PASSAGE_DETOUR_FACTOR * Math.sqrt(dsq)) {
         // Directions in which both edges leave the chain that links them.
-        const [ux, uy, vx, vy] = along <= back
+        const [ux, uy, vx, vy] = exactAlong <= exactBack
           ? [a1.x - a2.x, a1.y - a2.y, b2.x - b1.x, b2.y - b1.y]
           : [a2.x - a1.x, a2.y - a1.y, b1.x - b2.x, b1.y - b2.y];
         if (ux * vx + uy * vy <= 0) return;

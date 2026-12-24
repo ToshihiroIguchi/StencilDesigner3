@@ -35,7 +35,7 @@ import { DwgWorkerClient } from '../dwg/client';
 import type { DwgImport } from '../dwg/protocol';
 import { downloadDxf } from '../dxf/exporter';
 import { config } from '../config';
-import { polygonBbox, clonePolygon, translatePolygon } from '../core/geometry';
+import { polygonBbox, subGridSize, clonePolygon, translatePolygon } from '../core/geometry';
 import { resolveDimension } from '../core/dimension-resolve';
 import { runDrc, DEFAULT_DRC_CONFIG, type DrcConfig } from '../core/drc';
 import type { DrcError } from '../types';
@@ -239,7 +239,7 @@ export class App {
       const l = layerMap.get(s.layer);
       return l && l.visible;
     });
-    const subGs = state.gridSize / 5;
+    const subGs = subGridSize(state.gridSize);
     const effectiveGrid = subGs * state.zoom >= 8 ? subGs : state.gridSize;
     return findSnap(
       worldPt,
@@ -274,7 +274,7 @@ export class App {
       const l = layerMap.get(s.layer);
       return l && l.visible && !movingIds.has(s.id);
     });
-    const subGs = state.gridSize / 5;
+    const subGs = subGridSize(state.gridSize);
     const effectiveGrid = subGs * state.zoom >= 8 ? subGs : state.gridSize;
     return findSelectionSnap(
       movingShapes,
@@ -1337,7 +1337,7 @@ export class App {
       const hMm = Math.abs(b.maxY - b.minY) * ratio / 1000;
       const wIn = wMm / 25.4;
       const hIn = hMm / 25.4;
-      bboxEl.textContent = `Dimensions: ${wMm.toFixed(2)} × ${hMm.toFixed(2)} mm (${wIn.toFixed(3)} × ${hIn.toFixed(3)} in)`;
+      bboxEl.textContent = `Dimensions: ${wMm.toFixed(3)} × ${hMm.toFixed(3)} mm (${wIn.toFixed(4)} × ${hIn.toFixed(4)} in)`;
     };
 
     // A non-empty document is left untouched and the drawing goes into a new one.
