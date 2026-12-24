@@ -423,7 +423,7 @@ The DRC panel is always visible in the **right panel**. DRC runs automatically e
 | **Zoom presets** | Click the **Zoom** label in the footer to select 5, 10, 50, 100, 500 px/mm, or Fit |
 | **Fit to content** | Click **Fit** in header, or press `Home` |
 | **Reset zoom** | Press `0` key |
-| **Toggle grid snap** | Click **Snap** in header, or press `S` / `F9` |
+| **Toggle grid snap** | Click **Snap** in header, or press `S` / `F9`. Snap is always on when a document is opened |
 | **Toggle units** | Click the **Unit** label in footer to switch between `mm` and `µm` |
 | **Temporary reference point** | Press `G` to set a reference point at the cursor; press `O` to clear (displays $\Delta X, \Delta Y$ in footer) |
 | **Toggle theme** | Click **Theme** in header |

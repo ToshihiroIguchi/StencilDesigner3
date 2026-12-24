@@ -130,22 +130,32 @@ async function click(page: Page, x: number, y: number) {
   await page.waitForTimeout(60);
 }
 
-test('tool and snap button match the stored document after a reload', async ({ page }) => {
+test('after a reload snap is on and the tool button matches the active tool', async ({ page }) => {
   await open(page);
   await drawRect(page, 10000, -20000, 30000, 0);
   await page.keyboard.press('s'); // snap off
+  await expect(page.locator('#footer-snap')).toHaveText('OFF');
   await page.keyboard.press('Control+s');
   await page.waitForTimeout(300);
   await page.reload();
   await page.waitForFunction(() => (window as any).__app !== undefined);
   await page.waitForTimeout(300);
-  await expect(page.locator('#btn-snap')).not.toHaveClass(/active/);
+  await expect(page.locator('#btn-snap')).toHaveClass(/active/);
+  await expect(page.locator('#footer-snap')).toHaveText('ON');
   await expect(page.locator('[data-tool="select"]')).toHaveClass(/active/);
   await page.keyboard.press('Control+a');
   const before = (await state(page)).first!;
   await page.keyboard.press('ArrowRight');
   await page.waitForTimeout(100);
   expect((await state(page)).first!.x).toBeGreaterThan(before.x);
+});
+
+test('toggling snap with S or F9 shows a notice', async ({ page }) => {
+  await open(page);
+  await page.keyboard.press('s');
+  await expect(page.locator('#footer-notice')).toHaveText('Snap is off. Press S or F9 to turn it on.');
+  await page.keyboard.press('F9');
+  await expect(page.locator('#footer-notice')).toHaveText('Snap is on.');
 });
 
 test('Reset keeps the toolbar and the active tool in agreement', async ({ page }) => {
