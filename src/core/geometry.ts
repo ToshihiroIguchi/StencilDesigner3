@@ -2,6 +2,7 @@ import type { Point, Ring, Polygon, Vertex } from '../types';
 import { newId } from '../types';
 import { normalize, bbox, area } from '../normalize';
 import { vertex } from './vertex';
+import { RoundOutline } from './round-outline';
 
 /** 
  * Calculate number of sides for a circle approximation to keep chord error small.
@@ -427,6 +428,8 @@ export function polygonNarrowestWidths(
     return out;
   });
 
+  const curves = rings.map((ring) => new RoundOutline(ring));
+
   /**
    * Edge a belongs to ring `ra`. Pass `r` with edge indices `i` < `j` when both edges
    * are on that same ring.
@@ -441,6 +444,8 @@ export function polygonNarrowestWidths(
       const cum = cumulative[r];
       const along = Math.abs(cum[j] + Math.hypot(qx - b1.x, qy - b1.y) - cum[i] - Math.hypot(px - a1.x, py - a1.y));
       const back = cum[cum.length - 1] - along;
+      // Across a round end the outline is only closing up, as at any point of a circle.
+      if (curves[r].isRoundEnd(i, j, along <= back, Math.sqrt(dsq))) return;
       if (Math.min(along, back) < PASSAGE_DETOUR_FACTOR * Math.sqrt(dsq)) {
         // Directions in which both edges leave the chain that links them.
         const [ux, uy, vx, vy] = along <= back
@@ -485,6 +490,13 @@ export function polygonNarrowestWidths(
           consider(ring[i], ring[(i + 1) % n], ring[j], ring[(j + 1) % n], r, r, i, j);
         }
       }
+    }
+    // A ring without corners, such as a circle, is as wide as the closest pair of parallel
+    // lines it fits between.
+    const across = curves[r].width(Math.sqrt(r === 0 ? apSq : emSq));
+    if (across) {
+      if (r === 0) { apSq = across.width ** 2; apLoc = across.loc; }
+      else { emSq = across.width ** 2; emLoc = across.loc; }
     }
     // Cross-ring pairs (outer vs hole, hole vs hole)
     for (let r2 = r + 1; r2 < rings.length; r2++) {

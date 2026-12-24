@@ -192,7 +192,7 @@ function ocsMirrored(z: unknown): boolean {
 
 /** Approximate arc as polyline segments. Returns vertices with new IDs. */
 export function arcToPoints(cx: number, cy: number, r: number, startAngle: number, endAngle: number, ccw = true, scale = 1000): Vertex[] {
-  const pts = arcPointsMm(cx, cy, r, startAngle, endAngle, ccw);
+  const pts = arcPointsMm(cx, cy, r, startAngle, endAngle, ccw, scale);
   return pts.map((p) => vertex(Math.round(p.x * scale), Math.round(-p.y * scale)));
 }
 
@@ -207,7 +207,7 @@ export function bulgeToArcPoints(
   bulge: number,
   scale = 1000
 ): Vertex[] {
-  const pts = bulgeArcMm(p1x, p1y, p2x, p2y, bulge);
+  const pts = bulgeArcMm(p1x, p1y, p2x, p2y, bulge, scale);
   return pts.map((p) => vertex(Math.round(p.x * scale), Math.round(-p.y * scale)));
 }
 
@@ -222,7 +222,7 @@ export function expandPolylineVerts(
   isClosed: boolean,
   scale = 1000
 ): Vertex[] {
-  const pts = expandVertsMm(dxfVerts, isClosed);
+  const pts = expandVertsMm(dxfVerts, isClosed, scale);
   return pts.map((p) => vertex(Math.round(p.x * scale), Math.round(-p.y * scale)));
 }
 
@@ -236,9 +236,14 @@ function toScreenVertices(m: Mat, pts: Pt[], scale: number): Vertex[] {
   });
 }
 
+/** Drawn size in µm of one unit of an entity placed through `m` and `scale`, along its longer axis. */
+export function drawnUmPerUnit(m: Mat, scale: number): number {
+  return Math.max(Math.hypot(m.a, m.b), Math.hypot(m.c, m.d)) * scale;
+}
+
 /** DEFAULT_GAP_TOLERANCE_UM in the units of an entity drawn through `m` and `scale`. */
 export function samePointTolerance(m: Mat, scale: number): number {
-  const stretch = Math.max(Math.hypot(m.a, m.b), Math.hypot(m.c, m.d)) * scale;
+  const stretch = drawnUmPerUnit(m, scale);
   return stretch > 0 ? DEFAULT_GAP_TOLERANCE_UM / stretch : 0;
 }
 
@@ -1150,6 +1155,7 @@ export async function importDxf(dxfText: string, options: BuildImportOptions = {
     if (hidden) hiddenCount++;
     const markHidden = hiddenMarker({ segments, closedRings, referencePaths, annotations });
     const lyrName = decodeUnicodeEscapes(ent.layer ?? '0');
+    const umPerUnit = drawnUmPerUnit(matrix, scale);
     const segmentStart = segments.length;
     const ringStart = closedRings.length;
     try {
@@ -1167,8 +1173,8 @@ export async function importDxf(dxfText: string, options: BuildImportOptions = {
         // dxf-parser reports ARC angles in radians; arcPointsMm takes degrees.
         // With extrusion z<0 the OCS x axis is mirrored: angle t maps to pi - t.
         const pts = ocsMirrored(ent.extrusionDirectionZ)
-          ? arcPointsMm(-ent.center.x, ent.center.y, ent.radius, (Math.PI - ent.endAngle) * RAD2DEG, (Math.PI - ent.startAngle) * RAD2DEG, true)
-          : arcPointsMm(ent.center.x, ent.center.y, ent.radius, ent.startAngle * RAD2DEG, ent.endAngle * RAD2DEG, true);
+          ? arcPointsMm(-ent.center.x, ent.center.y, ent.radius, (Math.PI - ent.endAngle) * RAD2DEG, (Math.PI - ent.startAngle) * RAD2DEG, true, umPerUnit)
+          : arcPointsMm(ent.center.x, ent.center.y, ent.radius, ent.startAngle * RAD2DEG, ent.endAngle * RAD2DEG, true, umPerUnit);
         const verts = toScreenVertices(matrix, pts, scale);
         for (let i = 0; i < verts.length - 1; i++) {
           segments.push({ seg: [verts[i], verts[i + 1]], layer: lyrName });
@@ -1178,7 +1184,7 @@ export async function importDxf(dxfText: string, options: BuildImportOptions = {
 
       case 'CIRCLE': {
         const cx = ocsMirrored(ent.extrusionDirectionZ) ? -ent.center.x : ent.center.x;
-        const pts = arcPointsMm(cx, ent.center.y, ent.radius, 0, 360, true);
+        const pts = arcPointsMm(cx, ent.center.y, ent.radius, 0, 360, true, umPerUnit);
         const verts = toScreenVertices(matrix, pts.slice(0, -1), scale);
         closedRings.push({ ring: verts, layer: lyrName });
         break;
@@ -1199,7 +1205,7 @@ export async function importDxf(dxfText: string, options: BuildImportOptions = {
             x: -v.x, y: v.y, bulge: v.bulge === undefined ? undefined : -v.bulge,
           }))
           : outline;
-        const pts = expandVertsMm(srcVerts, isClosed);
+        const pts = expandVertsMm(srcVerts, isClosed, umPerUnit);
         const verts = toScreenVertices(matrix, pts, scale);
         if (isClosed) {
           closedRings.push({ ring: verts, layer: lyrName });
@@ -1222,6 +1228,7 @@ export async function importDxf(dxfText: string, options: BuildImportOptions = {
           ent.axisRatio,
           flip ? -ent.endAngle : ent.startAngle,
           flip ? -ent.startAngle : (isFull ? ent.startAngle + 2 * Math.PI : ent.endAngle),
+          umPerUnit,
         );
         if (isFull) {
           closedRings.push({ ring: toScreenVertices(matrix, pts.slice(0, -1), scale), layer: lyrName });
@@ -1239,7 +1246,7 @@ export async function importDxf(dxfText: string, options: BuildImportOptions = {
         const mmPts = splinePointsMm({
           degree: ent.degreeOfSplineCurve, controlPoints: ent.controlPoints, knots: ent.knotValues,
           weights: ent.weights, fitPoints: ent.fitPoints,
-        }, isClosed, samePointTolerance(matrix, scale));
+        }, isClosed, samePointTolerance(matrix, scale), umPerUnit);
         if (mmPts && mmPts.length >= 2) {
           const verts = toScreenVertices(matrix, mmPts, scale);
           if (isClosed) {
