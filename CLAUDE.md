@@ -4,6 +4,11 @@
 A browser-based 2D CAD editor for screen-printing mask design.
 Static web app (SPA, pure front-end) with DXF / DWG import and DXF / PDF export. No backend required.
 
+The release zip must run with Python 3.7+ only (`serve.py`, standard library, no `pip install`, no Node.js).
+
+The product is for screen-printing plates (mesh), not metal stencils, despite its name.
+Do not add stencil-only rules or wording (e.g. bridges in fonts).
+
 ## Tech Stack
 - **Build:** Vite + TypeScript (strict mode)
 - **Geometry:** integer µm coordinates, Clipper-lib for boolean ops
@@ -18,24 +23,32 @@ Static web app (SPA, pure front-end) with DXF / DWG import and DXF / PDF export.
 ## Core Principles
 
 ### Integer geometry only
-All coordinates are integers in micrometers (µm). No floating-point in geometric calculations.
+All coordinates in Point / Ring / Polygon are integers in micrometers (µm).
 Use `Math.round()` whenever converting from float sources (mouse coords, DXF).
+
+Bad:  `x = mouseX / zoom`  (float)
+Good: `x = Math.round(mouseX / zoom)`  (integer)
 
 ### Topology safety
 Always call `normalize()` after any geometric edit. A Polygon must have:
 - `outer`: CCW ring, no self-intersections, no duplicates
 - `holes`: CW rings, each inside outer
 
+CCW means `signedArea2(ring) > 0`. Because Y+ is down, a CCW ring looks clockwise on screen.
+
+`normalize()` does not guarantee all of this:
+- It removes duplicate and collinear points, fixes ring orientation and drops degenerate holes.
+- It throws if the outer ring is degenerate.
+- It only logs a warning if the outer ring intersects itself. Check `hasSelfIntersection()` where that must be rejected.
+- It does not check holes for self-intersection or for lying inside the outer ring.
+
 ### DXF as I/O only
 Never use DXF entities as internal geometry. Always convert to Polygon on import.
 
 ### Command-based state
-Every user action must implement `Command { do(state), undo(state) }`.
-View-only changes (zoom, pan) are NOT commands and not undoable.
-
-### No floating-point in geometry
-Bad:  `x = mouseX / zoom`  (float)
-Good: `x = Math.round(mouseX / zoom)`  (integer)
+Every user action that changes the document must implement `Command { do(state), undo(state) }`.
+View-only changes are NOT commands and not undoable: zoom, pan, snap on/off, display unit,
+reference line visibility.
 
 ## Architecture
 
@@ -125,6 +138,7 @@ src/
     modals.ts       — Generic modal dialogs
     panelBindings.ts — Two-way properties panel bindings
     rightPanel.ts   — Right panel section visibility manager
+    tabGuard.ts     — Warning when the app is open in another tab
   main.ts           — Entry point
   styles.css        — Application styling
 ```
@@ -135,11 +149,14 @@ src/
 - `canvasToWorld(px, py, vt)` and `worldToCanvas(wx, wy, vt)` for conversion
 
 ## Prohibited
-- No floating-point coordinates in Polygon/Ring/Point
 - Do not skip `normalize()` after edits
 - No `any` types unless interfacing with external JS libraries (mark with comment)
+
+## Language
 - Conduct all chat interactions with the user in Japanese. Code, comments, documentation, UI strings, and identifiers must all be in standard English.
 - Git commit messages and pull request content (titles AND bodies) must be written entirely in English. Do not include Japanese in commit messages or PR descriptions, even when quoting Japanese source/doc text — paraphrase such references in English instead.
+
+## Workflow
 - When using high-cost models (e.g., Fable, Opus), restrict their usage to planning, orchestration, and high-difficulty implementation tasks. For all other tasks, utilize subagents.
 
 ## Running
@@ -148,5 +165,8 @@ npm install
 npm run dev        # Development server
 npm run build      # Production build
 npm run test:unit  # Vitest unit tests
-npm run test:e2e   # Playwright E2E (requires built app or dev server)
+npm run test:e2e   # Playwright E2E (run `npm run build` first)
 ```
+
+E2E tests run against `npm run preview` (port 4173), which serves `dist/`, not the dev server.
+Without a fresh build they fail or test old code.
